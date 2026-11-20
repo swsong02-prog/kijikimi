@@ -3,6 +3,7 @@ import json
 import urllib.error
 import urllib.request
 
+from .budget import DeadlineExceeded, call_with_deadline
 from .render import MARKER
 
 BOT_LOGIN = "github-actions[bot]"
@@ -30,13 +31,17 @@ class GitHub:
         req.add_header("User-Agent", "kijikimi-bot")
         if data is not None:
             req.add_header("Content-Type", "application/json")
-        try:
+        def do():
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read(MAX_RESPONSE_BYTES + 1)
-                if len(raw) > MAX_RESPONSE_BYTES:
-                    raise GitHubError(f"{method} response too large")
+                return resp.read(MAX_RESPONSE_BYTES + 1)
+        try:
+            raw = call_with_deadline(do, (), timeout)      # 소켓 단위가 아닌 요청 전체 마감
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise GitHubError(f"{method} response too large")
         except GitHubError:
             raise
+        except DeadlineExceeded:
+            raise GitHubError(f"{method} deadline") from None
         except urllib.error.HTTPError as e:
             raise GitHubError(f"{method} HTTP {e.code}") from None
         except Exception:
@@ -61,20 +66,40 @@ def find_bot_comment(gh, pr, budget):
                 return c["id"]
         if len(items) < PER_PAGE:
             return None
+        if budget.remaining() < 6:
+            # 다 못 봤는데 새 댓글을 만들면 중복이 생긴다 → 명시적 실패
+            raise GitHubError("comment pagination over budget")
     # 끝까지 못 봤는데 새 댓글을 만들면 중복이 생긴다 → 실패로 처리
     raise GitHubError("comment pagination limit")
 
 
-def post_result(gh, pr, head_sha, body, budget):
+IN_PROGRESS = ("### 키지킴이: 최신 커밋 `{short}` 검사 중이에요\n\n"
+               "이전 검사 결과는 지난 커밋 기준이라 내렸어요. 몇 분이 지나도 이대로면 Actions에서 실패한 실행을 확인해 주세요.")
+
+
+def mark_in_progress(gh, pr, head_sha, budget):
+    """검사 시작 시 기존 봇 댓글을 '검사 중'으로 바꾼다. 기존 댓글 id(없으면 None)를 돌려준다.
+
+    새 실행이 시작되면 이전 결과는 더 이상 최신처럼 보이지 않는다. 이 실행이 나중에 실패·취소돼도
+    댓글에는 '검사 중'(또는 실패 안내)이 남지, 지난 커밋 결과가 최신처럼 남지 않는다.
+    """
+    cid = find_bot_comment(gh, pr, budget)
+    if cid is not None:
+        body = MARKER + "\n\n" + IN_PROGRESS.format(short=head_sha[:7])
+        gh.request("PATCH", f"/repos/{gh.repo}/issues/comments/{cid}", {"body": body}, timeout=budget.for_lookup())
+    return cid
+
+
+def post_result(gh, pr, head_sha, body, budget, cid=None, known=False):
     """반환: "stale"(더 새 커밋이 있어 안 씀) / "updated" / "created" / "updated-stale"·"created-stale".
 
-    순서 보장은 워크플로의 concurrency 그룹(같은 PR은 한 번에 하나, 새 실행은 이전 실행이 끝난 뒤 시작)이
-    맡는다. 여기서는 쓰기 전·후로 HEAD를 확인하고, 댓글 본문에 검사한 커밋을 적어 어느 커밋 결과인지 보이게 한다.
+    순서: (시작 시 mark_in_progress) → 쓰기 직전 HEAD 확인 → 쓰기 → 쓰기 뒤 HEAD 확인(항상).
+    같은 PR 실행은 concurrency 그룹으로 직렬화되고, 다음 실행은 시작하자마자 이 댓글을 '검사 중'으로 바꾼다.
+    known=True면 cid는 mark_in_progress가 찾은 값이라 다시 페이지를 돌지 않는다.
     """
-    if current_head(gh, pr, budget) != head_sha:
-        return "stale"
-    cid = find_bot_comment(gh, pr, budget)
-    if current_head(gh, pr, budget) != head_sha:      # 댓글 목록을 보는 사이 새 커밋이 왔는지 쓰기 직전에 다시 확인
+    if not known:
+        cid = find_bot_comment(gh, pr, budget)
+    if current_head(gh, pr, budget) != head_sha:      # 쓰기 직전 확인
         return "stale"
     if cid is not None:
         gh.request("PATCH", f"/repos/{gh.repo}/issues/comments/{cid}", {"body": body}, timeout=budget.for_api())
@@ -83,16 +108,13 @@ def post_result(gh, pr, head_sha, body, budget):
         created = gh.request("POST", f"/repos/{gh.repo}/issues/{pr}/comments", {"body": body}, timeout=budget.for_api())
         cid = (created or {}).get("id")
         outcome = "created"
-    if budget.over():
-        return outcome          # 예산 초과 시 쓰기 뒤 확인은 생략 (결과는 이미 남겼음)
     try:
         if current_head(gh, pr, budget) != head_sha and cid is not None:
-            # 쓰는 사이 새 커밋이 들어옴. 다음 실행이 실패해도 이 결과가 최신처럼 보이지 않게 표시해 둔다.
             gh.request("PATCH", f"/repos/{gh.repo}/issues/comments/{cid}", {"body": stale_body(body)},
                        timeout=budget.for_api())
             outcome += "-stale"
     except GitHubError:
-        pass
+        pass   # 이 경우에도 다음 실행이 시작하자마자 '검사 중'으로 바꾼다
     return outcome
 
 

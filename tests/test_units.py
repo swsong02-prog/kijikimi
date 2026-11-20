@@ -281,7 +281,7 @@ class CommentTest(unittest.TestCase):
     def test_stale_head_skips(self):
         gh = FakeGH(sha("9"), [])
         self.assertEqual(comment.post_result(gh, "1", sha("8"), "b", fresh_budget()), "stale")
-        self.assertEqual([c[0] for c in gh.calls], ["GET"])
+        self.assertTrue(all(c[0] == "GET" for c in gh.calls))   # 쓰기 없음
 
     def test_paginates_and_updates_only_bot(self):
         others = [{"id": i, "user": {"login": "human"}, "body": render.MARKER + " fake"} for i in range(150)]
@@ -313,6 +313,79 @@ class RevisionTest(unittest.TestCase):
         body2 = render.render_found("o/r", fs2, "x", "template", "m")
         self.assertIn("일부만 표시", body2)
         self.assertIn("3건은", body2)
+
+    def test_r5_false_reassurance_dropped(self):
+        for bad in ["이 비밀값은 이미 무효이므로 유출되어도 피해가 생기지 않아요.",
+                    "테스트용 키라면 큰 위험은 없을 거예요.",
+                    "이 키가 유출돼도 실제 피해로 이어질 가능성은 낮아요.",
+                    "이 값은 진짜 키가 아닐 수 있어요.",
+                    "AWS 계정은 보통 잘 보호되고 있어요."]:          # 피해 방향 아님
+            self.assertIsNone(explain.validate(bad), bad)
+        ok = "이 키가 새면 남이 AWS 계정으로 서버를 만들어 요금이 청구될 수 있어요."
+        self.assertEqual(explain.validate(ok), ok)
+
+    def test_r5_dedupe_keeps_distinct_rules(self):
+        a = {"RuleID": "rule-x", "File": "f", "StartLine": 1, "Commit": sha("a")}
+        b = dict(a, RuleID="rule-y")                 # 둘 다 '기타 비밀값'으로 매핑
+        out = sanitize([a, b, dict(a)])
+        self.assertEqual(len(out), 2)
+        self.assertNotIn("rule-x", json.dumps(out))
+
+    def test_r5_api_absolute_deadline(self):
+        import http.server
+        import threading as th
+        import time as _t
+
+        class Slow(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                try:
+                    for _ in range(30):
+                        self.wfile.write(b" ")
+                        self.wfile.flush()
+                        _t.sleep(1)
+                except OSError:
+                    pass
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+        th.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            gh = comment.GitHub("t", "o/r", api=f"http://127.0.0.1:{srv.server_port}")
+            t0 = _t.time()
+            with self.assertRaises(comment.GitHubError):
+                gh.request("GET", "/x", timeout=3)
+            self.assertLess(_t.time() - t0, 5)
+        finally:
+            srv.shutdown()
+
+    def test_r5_mark_in_progress_then_known_cid(self):
+        bot = {"id": 7, "user": {"login": "github-actions[bot]"}, "body": render.MARKER + "\nold result"}
+        gh = FakeGH(sha("1"), [bot])
+        cid = comment.mark_in_progress(gh, "1", sha("1"), fresh_budget())
+        self.assertEqual(cid, 7)
+        self.assertIn("검사 중", gh.last_body)
+        n_get = sum(1 for m, p in gh.calls if "/comments?" in p)
+        self.assertEqual(comment.post_result(gh, "1", sha("1"), "new", fresh_budget(), cid=cid, known=True), "updated")
+        self.assertEqual(sum(1 for m, p in gh.calls if "/comments?" in p), n_get)   # 다시 순회 안 함
+        self.assertEqual(gh.last_body, "new")
+
+    def test_r5_post_write_check_even_over_budget(self):
+        gh = FakeGH(sha("1"), [])
+        orig = gh.request
+
+        def req(method, path, body=None, timeout=5.0):
+            r = orig(method, path, body, timeout)
+            if method == "POST":
+                gh.head = sha("2")
+            return r
+        gh.request = req
+        clk = FakeClock(100)
+        over = Budget(0, total=45, clock=clk)
+        self.assertEqual(comment.post_result(gh, "1", sha("1"), render.MARKER + "\nx", over), "created-stale")
 
     def test_r3_advice_sentences_dropped(self):
         for bad in ["키가 노출됐지만 파일을 지웠다면 이제 안전해요. 커밋 기록에 남아요.",

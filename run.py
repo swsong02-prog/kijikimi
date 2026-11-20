@@ -44,6 +44,18 @@ def main():
         log("PR 번호 없음 → 종료")
         return 1
 
+    gh = None
+    known_cid, known = None, False
+    token = env("GITHUB_TOKEN")
+    repo_ok = re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) is not None
+    if not dry_run and token and repo_ok and re.fullmatch(r"[0-9a-f]{40}", head):
+        gh = comment.GitHub(token, repo, api=env("GITHUB_API_URL", "https://api.github.com"))
+        try:
+            known_cid, known = comment.mark_in_progress(gh, pr, head, budget), True
+            log(f"in-progress {'marked' if known_cid else 'none'} t={budget.elapsed():.1f}s")
+        except comment.GitHubError as e:
+            log(f"in-progress 실패: {e}")
+
     # ① 스캔
     result = scan.run_scan(target, base, head, tmpdir, budget, gitleaks=gitleaks)
     status, findings = result["status"], result["findings"]
@@ -68,13 +80,13 @@ def main():
         return 0
 
     # ④ 댓글
-    token = env("GITHUB_TOKEN")
-    if not token or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+    if not token or not repo_ok:
         log("토큰 또는 저장소 정보 없음 → 댓글 생략")
         return 1
-    gh = comment.GitHub(token, repo, api=env("GITHUB_API_URL", "https://api.github.com"))
+    if gh is None:
+        gh = comment.GitHub(token, repo, api=env("GITHUB_API_URL", "https://api.github.com"))
     try:
-        outcome = comment.post_result(gh, pr, head, body, budget)
+        outcome = comment.post_result(gh, pr, head, body, budget, cid=known_cid, known=known)
     except comment.GitHubError as e:
         log(f"댓글 실패: {e}")
         return 1

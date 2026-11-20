@@ -50,7 +50,8 @@ def sanitize(report):
             "line": _line(item.get("StartLine")),
             "commit": _commit(item.get("Commit")),
         }
-        key = (f["rule_label"], f["path_hash"], f["line"], f["commit"])
+        rid = item.get("RuleID") if isinstance(item.get("RuleID"), str) else None
+        key = (rid, f["path_hash"], f["line"], f["commit"])   # 원래 규칙 기준. RuleID는 출력하지 않는다
         if key in seen:
             continue
         seen.add(key)

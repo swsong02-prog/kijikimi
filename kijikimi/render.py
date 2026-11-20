@@ -40,7 +40,7 @@ def _location(repo, f):
 
 
 def footer(source, model, timing=None):
-    who = f"AI ({model})" if source == "ai" else "고정 문장"
+    who = f"AI ({model}) — AI가 쓴 설명이라 틀릴 수 있어요. 아래 '지금 할 일'은 항상 고정 안내예요" if source == "ai" else "고정 문장"
     parts = [f"설명 작성: {who}", SCOPE]
     if timing is not None:
         parts.append(f"검사 시간 {timing:.0f}초")

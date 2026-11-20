@@ -6,10 +6,10 @@ LLM에는 한국어 라벨과 개수만 보낸다. 경로·줄·커밋·코드·
 import collections
 import json
 import re
-import threading
 import urllib.request
 
 from . import rules
+from .budget import call_with_deadline
 
 LLM_CAP_S = 20
 LLM_MIN_S = 5
@@ -29,7 +29,13 @@ FORBIDDEN_WORDS = (
 DROP_SENTENCE = re.compile(
     r"삭제|지우|지워|지운|제거|폐기|재발급|교체|변경하|바꾸|관리|보관|주의|조심|확인하|하세요|해야|하십시오|바랍니다|권장|추천"
     r"|안전(해|합|하다|하게|한)|해결|괜찮|문제\s*(없|않)|충분|걱정|상관\s*없|그만|끝이|커밋|기록|이력|히스토리"
+    # 피해를 축소·부정하는 문장 ("이미 무효라 피해 없어요", "가짜일 수 있어요" 등)
+    r"|무효|만료|폐기된|가짜|테스트용|예시|샘플|이미|안심|별일|드물|희박|적어요|적습니다|낮아요|낮습니다|크지 않|심각하지 않"
+    r"|피해\s*(가|는|도)?\s*(없|생기지\s*않|적|크지)|위험\s*(하지\s*않|이\s*없|은\s*없|이\s*적|이\s*낮|도\s*없)"
+    r"|않을\s*(수|거)|없을\s*(수|거)|아닐\s*(수|거)|아니에요|아닙니다"
 )
+# 남은 문장은 반드시 '피해가 생길 수 있다'는 방향이어야 한다
+HARM_DIRECTION = re.compile(r"(수\s*있|위험|피해|유출|악용|청구|빠져|가로채|탈취|노출)")
 SENTENCE_END = re.compile(r"(?<=[.!?。])\s+")
 MIN_KEPT_CHARS = 25
 
@@ -71,7 +77,8 @@ def validate(text):
         return None
     if t.startswith(("-", "*", "1.", "1)")):
         return None
-    kept = [x for x in SENTENCE_END.split(t) if x and not DROP_SENTENCE.search(x)]
+    kept = [x for x in SENTENCE_END.split(t)
+            if x and not DROP_SENTENCE.search(x) and HARM_DIRECTION.search(x)]
     out = " ".join(kept[:3])
     if len(out) < MIN_KEPT_CHARS or not out.endswith((".", "!", "?", "요")):
         return None
@@ -92,30 +99,6 @@ def call_ollama(url, model, prompt, timeout):
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     return data.get("response", "")
-
-
-def call_with_deadline(fn, args, deadline_s):
-    """fn(*args)를 별도 스레드에서 실행하고 deadline_s가 지나면 기다리지 않고 포기한다.
-
-    소켓 timeout은 '한 번 읽을 때'의 대기 제한이라, 서버가 조금씩 보내면 전체 시간이 제한을 넘는다.
-    그래서 전체 경과 시간은 join(timeout)으로 끊는다. 남은 스레드는 daemon이라 프로세스 종료 때 함께 끝난다.
-    """
-    box = {}
-
-    def target():
-        try:
-            box["ok"] = fn(*args)
-        except BaseException as e:  # noqa: BLE001
-            box["err"] = e
-
-    t = threading.Thread(target=target, daemon=True)
-    t.start()
-    t.join(deadline_s)
-    if t.is_alive():
-        raise TimeoutError("llm deadline")
-    if "err" in box:
-        raise box["err"]
-    return box.get("ok")
 
 
 def explain(findings, budget, url, model, caller=call_ollama):
