@@ -83,6 +83,8 @@ def post_result(gh, pr, head_sha, body, budget):
         created = gh.request("POST", f"/repos/{gh.repo}/issues/{pr}/comments", {"body": body}, timeout=budget.for_api())
         cid = (created or {}).get("id")
         outcome = "created"
+    if budget.over():
+        return outcome          # 예산 초과 시 쓰기 뒤 확인은 생략 (결과는 이미 남겼음)
     try:
         if current_head(gh, pr, budget) != head_sha and cid is not None:
             # 쓰는 사이 새 커밋이 들어옴. 다음 실행이 실패해도 이 결과가 최신처럼 보이지 않게 표시해 둔다.

@@ -1,4 +1,7 @@
-"""① gitleaks 실행 → sanitize → raw 보고서 삭제를 한 프로세스에서 끝낸다.
+"""① gitleaks 실행 → sanitize를 한 프로세스에서 끝낸다.
+
+raw 보고서는 디스크에 쓰지 않는다 (`--report-path -` → 파이프 → 메모리). 그래서 실행이 취소·강제 종료돼도
+파일 이름 등 보고서 내용이 러너 임시폴더에 남지 않는다.
 
 결과: {"status": "clean"|"found"|"error", "findings": [...], "reason": None|"timeout"|"exec"|"report"|"input"}
 """
@@ -20,17 +23,11 @@ HEX40 = re.compile(r"^[0-9a-f]{40}$")
 GITLEAKS_TIMEOUT_CAP_S = 15
 STALE_AFTER_S = 600   # 이보다 오래된 kijikimi-* 임시 폴더만 이전 중단 실행의 잔여물로 보고 지운다
 WORKDIR_PREFIX = "kijikimi-"
+MAX_REPORT_BYTES = 50_000_000
 
 
 def _result(status, findings=None, reason=None):
     return {"status": status, "findings": findings or [], "reason": reason}
-
-
-def _remove(path):
-    try:
-        os.remove(path)
-    except FileNotFoundError:
-        pass
 
 
 def cleanup_stale_workdirs(tmpdir, now=None):
@@ -44,7 +41,7 @@ def cleanup_stale_workdirs(tmpdir, now=None):
             pass
 
 
-def build_command(gitleaks, repo_dir, base, head, report_path):
+def build_command(gitleaks, repo_dir, base, head):
     """gitleaks는 실행 파일 경로(str) 또는 명령 접두어(list, 테스트용)."""
     prefix = list(gitleaks) if isinstance(gitleaks, (list, tuple)) else [gitleaks]
     return prefix + [
@@ -58,7 +55,7 @@ def build_command(gitleaks, repo_dir, base, head, report_path):
         "--gitleaks-ignore-path", EMPTY_IGNORE_DIR,
         "--ignore-gitleaks-allow",
         "--report-format", "json",
-        "--report-path", report_path,
+        "--report-path", "-",
         # 머지 커밋도 검사한다. remerge: 자동 머지 결과와 실제 머지 결과의 차이(=충돌 해결 때 손으로 넣은 내용)만 본다.
         # first-parent는 기본 브랜치에서 따라 들어온 예전 키까지 이번 PR 탓으로 돌리므로 쓰지 않는다 (git 2.36 이상 필요).
         f"--log-opts=--diff-merges=remerge {base}..{head}",
@@ -77,41 +74,44 @@ def run_scan(repo_dir, base, head, tmpdir, budget, gitleaks="gitleaks"):
     if timeout < 1:
         return _result("error", reason="timeout")
 
-    # 이 실행만 쓰는 폴더 (권한 700). 보고서 이름이 다른 실행과 겹치지 않는다.
+    # gitleaks 작업 폴더 (권한 700, 비어 있음). 보고서는 여기에도 쓰지 않는다.
     workdir = tempfile.mkdtemp(prefix=WORKDIR_PREFIX, dir=tmpdir)
-    report_path = os.path.join(workdir, "report.json")
 
     env = {k: v for k, v in os.environ.items() if not k.startswith("GITLEAKS_")}
     try:
         try:
-            proc = subprocess.run(
-                build_command(gitleaks, repo_dir, base, head, report_path),
+            proc = subprocess.Popen(
+                build_command(gitleaks, repo_dir, base, head),
                 cwd=workdir,
                 env=env,
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                timeout=timeout,
             )
-        except subprocess.TimeoutExpired:
-            return _result("error", reason="timeout")
         except OSError:
             return _result("error", reason="exec")
+        try:
+            out, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            return _result("error", reason="timeout")
 
         if proc.returncode == 0:
             return _result("clean")
         if proc.returncode != 2:
             return _result("error", reason="exec")
-        try:
-            with open(report_path, "r", encoding="utf-8") as fh:
-                report = json.load(fh)
-            findings = sanitize(report)
-        except (OSError, ValueError, ReportError):
+        if len(out) > MAX_REPORT_BYTES:
             return _result("error", reason="report")
+        try:
+            findings = sanitize(json.loads(out.decode("utf-8")))
+        except (ValueError, ReportError):
+            return _result("error", reason="report")
+        finally:
+            out = None
         if not findings:
             # 종료 코드 2인데 탐지가 0건이면 정상 상태가 아니다.
             return _result("error", reason="report")
         return _result("found", findings)
     finally:
-        _remove(report_path)
         shutil.rmtree(workdir, ignore_errors=True)

@@ -116,6 +116,23 @@ class ScanFakeTest(unittest.TestCase):
         self.run_mode("clean")
         self.assertEqual(self.leftovers(), ["kijikimi-live"])   # 진행 중일 수 있는 폴더는 남김
 
+    def test_r1_nothing_on_disk_while_running(self):
+        """gitleaks가 결과를 낸 뒤 멈춘 상태(취소 직전)에도 임시폴더에 보고서가 없다."""
+        import threading
+        key = synthetic_aws_key()
+        os.environ.update(FAKE_MODE="found_then_hang", FAKE_SECRET=key)
+        b = Budget(0, total=13, clock=FakeClock(0))           # gitleaks 제한 5초
+        t = threading.Thread(target=lambda: scan.run_scan(self.repo, sha("1"), sha("2"), self.tmp, b, gitleaks=FAKE))
+        t.start()
+        import time as _t
+        _t.sleep(1.5)
+        for root, _, files in os.walk(self.tmp):
+            for f in files:
+                with open(os.path.join(root, f), encoding="utf-8", errors="ignore") as fh:
+                    self.assertNotIn(key, fh.read())
+            self.assertEqual(files, [])
+        t.join()
+
     def test_concurrent_runs_use_separate_reports(self):
         import threading
         key = synthetic_aws_key()
@@ -135,7 +152,8 @@ class ScanFakeTest(unittest.TestCase):
         self.assertEqual((r["status"], r["reason"]), ("error", "input"))
 
     def test_command_pins_config(self):
-        cmd = scan.build_command("gitleaks", self.repo, sha("1"), sha("2"), "/tmp/r.json")
+        cmd = scan.build_command("gitleaks", self.repo, sha("1"), sha("2"))
+        self.assertEqual(cmd[cmd.index("--report-path") + 1], "-")   # 디스크에 보고서를 쓰지 않음
         self.assertIn("--config", cmd)
         self.assertIn("--ignore-gitleaks-allow", cmd)
         self.assertIn("--gitleaks-ignore-path", cmd)
@@ -169,6 +187,39 @@ class ExplainTest(unittest.TestCase):
         text, src = explain.explain(self.F, Budget(0, total=12, clock=FakeClock(0)), "http://x", "m",
                                     caller=lambda *a: "AWS 키가 새면 남이 내 계정으로 서버를 만들 수 있어요.")
         self.assertEqual(src, "template")  # 예산 4초 < 5초
+
+    def test_r3_absolute_deadline_on_slow_server(self):
+        """1초마다 한 조각씩 보내는 느린 서버: 소켓 timeout에는 안 걸리지만 전체 마감에서 끊겨야 한다."""
+        import http.server
+        import time as _t
+
+        class Slow(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                try:
+                    for _ in range(30):
+                        self.wfile.write(b" ")
+                        self.wfile.flush()
+                        _t.sleep(1)
+                except OSError:
+                    pass
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+        threading_t = __import__("threading").Thread(target=srv.serve_forever, daemon=True)
+        threading_t.start()
+        try:
+            b = Budget(0, total=14, clock=FakeClock(0))         # LLM 제한 6초
+            t0 = _t.time()
+            text, src = explain.explain(self.F, b, f"http://127.0.0.1:{srv.server_port}", "m")
+            self.assertEqual(src, "template")
+            self.assertLess(_t.time() - t0, 8)
+        finally:
+            srv.shutdown()
 
     def test_ai_used(self):
         seen = {}
@@ -289,7 +340,7 @@ class RevisionTest(unittest.TestCase):
         clk = FakeClock(0)
         b = Budget(0, total=45, clock=clk)
         clk.t = 38          # 남은 7초
-        self.assertEqual(b.for_lookup(), 2)   # 7 - 5
+        self.assertEqual(b.for_lookup(), 1)   # 7 - 6
         self.assertEqual(b.for_api(), 5)
 
     def test_r2_stale_after_write_reported(self):

@@ -25,8 +25,11 @@ class Budget:
         """GitHub API 한 번에 줄 시간. 예산을 넘겼어도 1초는 준다(댓글은 늦게라도 남긴다)."""
         return max(1.0, min(float(cap), self.remaining()))
 
-    def for_lookup(self, cap=5.0, write_reserve=5.0):
-        """조회용 API 시간. 마지막 쓰기 몫(5초)을 남긴다. 그래도 최소 1초는 준다."""
+    def for_lookup(self, cap=5.0, write_reserve=6.0):
+        """조회용 API 시간. 쓰기(5초)와 쓰기 직전 HEAD 재확인(1초) 몫을 남긴다. 그래도 최소 1초는 준다.
+
+        P1(45초)은 목표치다(PLAN 15.2): 예산을 넘겨도 댓글은 1회 시도하고 run.py가 "P1 초과"를 로그로 남긴다.
+        """
         return max(1.0, min(float(cap), self.remaining() - write_reserve))
 
     def over(self):

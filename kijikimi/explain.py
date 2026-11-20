@@ -6,6 +6,7 @@ LLM에는 한국어 라벨과 개수만 보낸다. 경로·줄·커밋·코드·
 import collections
 import json
 import re
+import threading
 import urllib.request
 
 from . import rules
@@ -93,6 +94,30 @@ def call_ollama(url, model, prompt, timeout):
     return data.get("response", "")
 
 
+def call_with_deadline(fn, args, deadline_s):
+    """fn(*args)를 별도 스레드에서 실행하고 deadline_s가 지나면 기다리지 않고 포기한다.
+
+    소켓 timeout은 '한 번 읽을 때'의 대기 제한이라, 서버가 조금씩 보내면 전체 시간이 제한을 넘는다.
+    그래서 전체 경과 시간은 join(timeout)으로 끊는다. 남은 스레드는 daemon이라 프로세스 종료 때 함께 끝난다.
+    """
+    box = {}
+
+    def target():
+        try:
+            box["ok"] = fn(*args)
+        except BaseException as e:  # noqa: BLE001
+            box["err"] = e
+
+    t = threading.Thread(target=target, daemon=True)
+    t.start()
+    t.join(deadline_s)
+    if t.is_alive():
+        raise TimeoutError("llm deadline")
+    if "err" in box:
+        raise box["err"]
+    return box.get("ok")
+
+
 def explain(findings, budget, url, model, caller=call_ollama):
     """(문단, 출처) 반환. 출처는 "ai" 또는 "template"."""
     labels = [f["rule_label"] for f in findings]
@@ -101,7 +126,7 @@ def explain(findings, budget, url, model, caller=call_ollama):
     if timeout < LLM_MIN_S or not url:
         return fallback, "template"
     try:
-        text = caller(url, model, build_prompt(label_counts(findings)), timeout)
+        text = call_with_deadline(caller, (url, model, build_prompt(label_counts(findings)), timeout), timeout)
     except Exception:  # 어떤 실패든 템플릿으로 (봇은 멈추지 않는다)
         return fallback, "template"
     ok = validate(text)
