@@ -62,6 +62,9 @@ def main():
     else:
         body = render.render_error(result["reason"], timing=budget.elapsed())
 
+    if re.fullmatch(r"[0-9a-f]{40}", head):
+        body += f"\n\n<sub>검사한 커밋: `{head[:7]}` (새 커밋을 올리면 이 댓글이 갱신돼요)</sub>"
+
     if dry_run:
         print(body)
         log(f"dry-run 끝 t={budget.elapsed():.1f}s")

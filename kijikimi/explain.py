@@ -22,6 +22,15 @@ FORBIDDEN_WORDS = (
     "http", "www.", ".com", "git ", "rm ", "sudo", "curl", "chmod", "export ",
     "삭제만", "지우기만", "지우면 됩니다", "지우면 해결", "지우면 안전", "삭제하면 해결", "삭제하면 됩니다",
 )
+# 조치·안심을 말하는 문장은 표현이 다양해서 단어 목록으로 다 못 막는다.
+# 그래서 문장 단위로 나눠, 조치(지우기·관리 등)·안심·커밋 기록을 언급하는 문장은 통째로 버리고
+# "무슨 일이 생길 수 있는지" 설명 문장만 남긴다. 커밋 기록 이야기는 고정 문장(rules.HISTORY_NOTE)으로 붙인다.
+DROP_SENTENCE = re.compile(
+    r"삭제|지우|지워|지운|제거|폐기|재발급|교체|변경하|바꾸|관리|보관|주의|조심|확인하|하세요|해야|하십시오|바랍니다|권장|추천"
+    r"|안전(해|합|하다|하게|한)|해결|괜찮|문제\s*(없|않)|충분|걱정|상관\s*없|그만|끝이|커밋|기록|이력|히스토리"
+)
+SENTENCE_END = re.compile(r"(?<=[.!?。])\s+")
+MIN_KEPT_CHARS = 25
 
 
 def label_counts(findings):
@@ -34,7 +43,7 @@ def build_prompt(counts):
     return (
         "너는 대학생 개발팀을 돕는 보안 도우미야. GitHub PR에서 아래 종류의 비밀값이 발견됐어.\n"
         f"{lines}\n\n"
-        "이 비밀값이 공개 저장소에 올라가면 왜 위험한지 한국어로 2~3문장, 300자 이내로 설명해 줘.\n"
+        "이 비밀값이 다른 사람 손에 들어가면 어떤 일이 생길 수 있는지 한국어로 2~3문장, 300자 이내로 설명해 줘.\n"
         "규칙:\n"
         "- 해요체로 쉽게 쓴다. 과장하지 않는다.\n"
         "- 파일에서 지워도 커밋 기록에 남는다는 점을 꼭 넣는다.\n"
@@ -61,7 +70,11 @@ def validate(text):
         return None
     if t.startswith(("-", "*", "1.", "1)")):
         return None
-    return t
+    kept = [x for x in SENTENCE_END.split(t) if x and not DROP_SENTENCE.search(x)]
+    out = " ".join(kept[:3])
+    if len(out) < MIN_KEPT_CHARS or not out.endswith((".", "!", "?", "요")):
+        return None
+    return out
 
 
 def call_ollama(url, model, prompt, timeout):
@@ -94,4 +107,4 @@ def explain(findings, budget, url, model, caller=call_ollama):
     ok = validate(text)
     if ok is None:
         return fallback, "template"
-    return ok, "ai"
+    return ok + " " + rules.HISTORY_NOTE, "ai"

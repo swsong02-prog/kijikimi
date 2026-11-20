@@ -129,7 +129,7 @@ class ExplainTest(unittest.TestCase):
 
     def test_validate(self):
         good = "AWS 키가 공개되면 다른 사람이 내 계정으로 서버를 만들 수 있어요. 파일에서 지워도 커밋 기록에 남아요."
-        self.assertEqual(explain.validate(good), good)
+        self.assertEqual(explain.validate(good), "AWS 키가 공개되면 다른 사람이 내 계정으로 서버를 만들 수 있어요.")
         for bad in ["", "a" * 10, "키" * 401, "자세한 내용은 https://example.com 에서 확인해요.",
                     "`git rm` 명령으로 지우면 해결돼요.", "파일만 삭제하면 됩니다 걱정 마세요.",
                     "키는 AKIAABCDEFGHIJKLMNOP 이에요 위험해요.", "- 위험해요 정말 위험해요",
@@ -149,7 +149,7 @@ class ExplainTest(unittest.TestCase):
         text, src = explain.explain(self.F, fresh_budget(), "http://x", "m", caller=lambda *a: "rm -rf 하세요")
         self.assertEqual(src, "template")
         text, src = explain.explain(self.F, Budget(0, total=12, clock=FakeClock(0)), "http://x", "m",
-                                    caller=lambda *a: "위험해요. 커밋 기록에 남아요.")
+                                    caller=lambda *a: "AWS 키가 새면 남이 내 계정으로 서버를 만들 수 있어요.")
         self.assertEqual(src, "template")  # 예산 4초 < 5초
 
     def test_ai_used(self):
@@ -157,7 +157,7 @@ class ExplainTest(unittest.TestCase):
 
         def fake(url, model, prompt, timeout):
             seen["prompt"] = prompt
-            return "AWS 키가 새면 남이 내 계정을 쓸 수 있어요. 지워도 커밋 기록에 남아요."
+            return "AWS 키가 새면 남이 내 계정으로 서버를 만들 수 있어요. 지워도 커밋 기록에 남아요."
         text, src = explain.explain(self.F, fresh_budget(), "http://x", "m", caller=fake)
         self.assertEqual(src, "ai")
         self.assertIn("AWS 접근 키: 1건", seen["prompt"])
@@ -222,6 +222,63 @@ class CommentTest(unittest.TestCase):
     def test_creates_when_missing(self):
         gh = FakeGH(sha("1"), [])
         self.assertEqual(comment.post_result(gh, "1", sha("1"), "b", fresh_budget()), "created")
+
+
+class RevisionTest(unittest.TestCase):
+    """Codex 1차 검수(R1~R5) 반영 확인."""
+
+    def test_r1_too_many_is_error_not_truncated(self):
+        item = {"RuleID": "aws-access-token", "File": "a", "Commit": sha("c")}
+        with self.assertRaises(ReportError):
+            sanitize([dict(item, StartLine=i + 1) for i in range(5001)])
+        self.assertEqual(len(sanitize([dict(item, StartLine=i + 1) for i in range(300)])), 300)
+
+    def test_r1_render_counts_all(self):
+        fs = [{"rule_label": "AWS 접근 키", "path_hash": None, "line": i + 1, "commit": sha("a")} for i in range(25)]
+        body = render.render_found("o/r", fs, "x", "template", "m")
+        self.assertIn("위험 25건", body)
+        self.assertIn("외 5건", body)
+
+    def test_r3_advice_sentences_dropped(self):
+        for bad in ["키가 노출됐지만 파일을 지웠다면 이제 안전해요. 커밋 기록에 남아요.",
+                    "커밋 기록에 남지만 크게 걱정하지 않아도 돼요.",
+                    "따라서 이 비밀값은 즉시 삭제하고 신중하게 관리해야 합니다."]:
+            self.assertIsNone(explain.validate(bad), bad)
+        mixed = ("이 비밀값이 공개되면 남이 AWS 계정으로 데이터를 읽을 수 있어요. "
+                 "커밋 기록에도 남아요. 꼭 지워두세요.")
+        self.assertEqual(explain.validate(mixed), "이 비밀값이 공개되면 남이 AWS 계정으로 데이터를 읽을 수 있어요.")
+
+    def test_r3_ai_text_gets_fixed_history_note(self):
+        text, src = explain.explain([{"rule_label": "AWS 접근 키"}], fresh_budget(), "http://x", "m",
+                                    caller=lambda *a: "AWS 키가 새면 남이 내 계정으로 서버를 만들 수 있어요.")
+        self.assertEqual(src, "ai")
+        self.assertTrue(text.endswith(rules.HISTORY_NOTE))
+
+    def test_r4_pagination_limit_raises(self):
+        many = [{"id": i, "user": {"login": "human"}, "body": "x"} for i in range(100 * comment.MAX_PAGES)]
+        gh = FakeGH(sha("1"), many)
+        with self.assertRaises(comment.GitHubError):
+            comment.post_result(gh, "1", sha("1"), "b", fresh_budget())
+        self.assertFalse(any(m == "POST" for m, _ in gh.calls))
+
+    def test_r5_lookup_keeps_write_reserve(self):
+        clk = FakeClock(0)
+        b = Budget(0, total=45, clock=clk)
+        clk.t = 38          # 남은 7초
+        self.assertEqual(b.for_lookup(), 2)   # 7 - 5
+        self.assertEqual(b.for_api(), 5)
+
+    def test_r2_stale_after_write_reported(self):
+        gh = FakeGH(sha("1"), [])
+        orig = gh.request
+
+        def req(method, path, body=None, timeout=5.0):
+            r = orig(method, path, body, timeout)
+            if method == "POST":
+                gh.head = sha("2")
+            return r
+        gh.request = req
+        self.assertEqual(comment.post_result(gh, "1", sha("1"), "b", fresh_budget()), "created-stale")
 
 
 if __name__ == "__main__":

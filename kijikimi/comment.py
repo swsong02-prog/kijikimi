@@ -7,7 +7,8 @@ from .render import MARKER
 
 BOT_LOGIN = "github-actions[bot]"
 PER_PAGE = 100
-MAX_PAGES = 30
+MAX_PAGES = 50
+MAX_RESPONSE_BYTES = 2_000_000
 
 
 class GitHubError(Exception):
@@ -31,7 +32,11 @@ class GitHub:
             req.add_header("Content-Type", "application/json")
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read()
+                raw = resp.read(MAX_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_RESPONSE_BYTES:
+                    raise GitHubError(f"{method} response too large")
+        except GitHubError:
+            raise
         except urllib.error.HTTPError as e:
             raise GitHubError(f"{method} HTTP {e.code}") from None
         except Exception:
@@ -40,7 +45,7 @@ class GitHub:
 
 
 def current_head(gh, pr, budget):
-    data = gh.request("GET", f"/repos/{gh.repo}/pulls/{pr}", timeout=budget.for_api())
+    data = gh.request("GET", f"/repos/{gh.repo}/pulls/{pr}", timeout=budget.for_lookup())
     return data["head"]["sha"]
 
 
@@ -49,23 +54,36 @@ def find_bot_comment(gh, pr, budget):
         items = gh.request(
             "GET",
             f"/repos/{gh.repo}/issues/{pr}/comments?per_page={PER_PAGE}&page={page}",
-            timeout=budget.for_api(),
+            timeout=budget.for_lookup(),
         ) or []
         for c in items:
             if (c.get("user") or {}).get("login") == BOT_LOGIN and (c.get("body") or "").startswith(MARKER):
                 return c["id"]
         if len(items) < PER_PAGE:
             return None
-    return None
+    # 끝까지 못 봤는데 새 댓글을 만들면 중복이 생긴다 → 실패로 처리
+    raise GitHubError("comment pagination limit")
 
 
 def post_result(gh, pr, head_sha, body, budget):
-    """반환: "stale"(더 새 커밋이 있어 안 씀) / "updated" / "created"."""
+    """반환: "stale"(더 새 커밋이 있어 안 씀) / "updated" / "created" / "updated-stale"·"created-stale".
+
+    순서 보장은 워크플로의 concurrency 그룹(같은 PR은 한 번에 하나, 새 실행은 이전 실행이 끝난 뒤 시작)이
+    맡는다. 여기서는 쓰기 전·후로 HEAD를 확인하고, 댓글 본문에 검사한 커밋을 적어 어느 커밋 결과인지 보이게 한다.
+    """
     if current_head(gh, pr, budget) != head_sha:
         return "stale"
     cid = find_bot_comment(gh, pr, budget)
     if cid is not None:
         gh.request("PATCH", f"/repos/{gh.repo}/issues/comments/{cid}", {"body": body}, timeout=budget.for_api())
-        return "updated"
-    gh.request("POST", f"/repos/{gh.repo}/issues/{pr}/comments", {"body": body}, timeout=budget.for_api())
-    return "created"
+        outcome = "updated"
+    else:
+        gh.request("POST", f"/repos/{gh.repo}/issues/{pr}/comments", {"body": body}, timeout=budget.for_api())
+        outcome = "created"
+    try:
+        if current_head(gh, pr, budget) != head_sha:
+            # 쓰는 사이 새 커밋이 들어옴. 다음 실행이 이 댓글을 덮어쓴다(대기 중인 실행이 있음).
+            outcome += "-stale"
+    except GitHubError:
+        pass
+    return outcome

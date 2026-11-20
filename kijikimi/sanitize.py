@@ -9,7 +9,7 @@ import re
 from . import rules
 
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
-MAX_FINDINGS = 200
+MAX_FINDINGS = 5000  # 이보다 많으면 보고서 이상으로 본다
 
 
 class ReportError(ValueError):
@@ -39,7 +39,9 @@ def sanitize(report):
         raise ReportError("report is not a list")
     out = []
     seen = set()
-    for item in report[:MAX_FINDINGS]:
+    if len(report) > MAX_FINDINGS:
+        raise ReportError("too many findings")
+    for item in report:
         if not isinstance(item, dict):
             raise ReportError("report item is not an object")
         f = {
