@@ -1,0 +1,43 @@
+# 키지킴이 워크플로 예시. 비공개 데모 저장소의 .github/workflows/ 에만 복사해서 쓴다.
+# 공개 저장소에서 켜면 외부인 PR이 팀 노트북에서 실행될 수 있으니 켜지 않는다.
+name: kijikimi
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: kijikimi-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    # 포크에서 온 PR은 실행하지 않는다
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, kijikimi]
+    timeout-minutes: 3
+    steps:
+      - name: 시작 시각 기록
+        run: echo "KJ_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: PR 코드 받기 (데이터로만 사용, 실행하지 않음)
+        uses: actions/checkout@v4
+        timeout-minutes: 1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          path: target
+          persist-credentials: false
+
+      - name: 키지킴이 검사
+        run: python3 "$HOME/kijikimi/run.py"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KIJIKIMI_TARGET: target

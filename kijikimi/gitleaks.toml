@@ -1,0 +1,6 @@
+# 키지킴이 고정 설정: gitleaks 기본 규칙을 그대로 쓴다.
+# 검사 대상 저장소의 .gitleaks.toml이 규칙을 끄지 못하도록 항상 --config로 이 파일을 지정한다.
+title = "kijikimi"
+
+[extend]
+useDefault = true

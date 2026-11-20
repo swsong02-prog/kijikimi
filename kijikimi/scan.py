@@ -1,0 +1,101 @@
+"""① gitleaks 실행 → sanitize → raw 보고서 삭제를 한 프로세스에서 끝낸다.
+
+결과: {"status": "clean"|"found"|"error", "findings": [...], "reason": None|"timeout"|"exec"|"report"|"input"}
+"""
+import glob
+import json
+import os
+import re
+import subprocess
+
+from .sanitize import ReportError, sanitize
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FIXED_CONFIG = os.path.join(HERE, "gitleaks.toml")
+EMPTY_IGNORE_DIR = os.path.join(HERE, "empty-ignore")
+HEX40 = re.compile(r"^[0-9a-f]{40}$")
+GITLEAKS_TIMEOUT_CAP_S = 15
+
+
+def _result(status, findings=None, reason=None):
+    return {"status": status, "findings": findings or [], "reason": reason}
+
+
+def _remove(path):
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def cleanup_old_reports(tmpdir):
+    for p in glob.glob(os.path.join(tmpdir, "gl-*.json")):
+        _remove(p)
+
+
+def build_command(gitleaks, repo_dir, base, head, report_path):
+    """gitleaks는 실행 파일 경로(str) 또는 명령 접두어(list, 테스트용)."""
+    prefix = list(gitleaks) if isinstance(gitleaks, (list, tuple)) else [gitleaks]
+    return prefix + [
+        "git",
+        "--redact",
+        "--no-banner",
+        "--no-color",
+        "--log-level", "error",
+        "--exit-code", "2",
+        "--config", FIXED_CONFIG,
+        "--gitleaks-ignore-path", EMPTY_IGNORE_DIR,
+        "--ignore-gitleaks-allow",
+        "--report-format", "json",
+        "--report-path", report_path,
+        f"--log-opts={base}..{head}",
+        os.path.abspath(repo_dir),
+    ]
+
+
+def run_scan(repo_dir, base, head, tmpdir, tag, budget, gitleaks="gitleaks"):
+    if not (isinstance(base, str) and HEX40.match(base) and isinstance(head, str) and HEX40.match(head)):
+        return _result("error", reason="input")
+    if not os.path.isdir(repo_dir) or not os.path.isdir(tmpdir):
+        return _result("error", reason="input")
+
+    cleanup_old_reports(tmpdir)
+    report_path = os.path.join(tmpdir, f"gl-{tag}.json")
+
+    timeout = budget.for_step(GITLEAKS_TIMEOUT_CAP_S)
+    if timeout < 1:
+        return _result("error", reason="timeout")
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GITLEAKS_")}
+    try:
+        try:
+            proc = subprocess.run(
+                build_command(gitleaks, repo_dir, base, head, report_path),
+                cwd=tmpdir,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return _result("error", reason="timeout")
+        except OSError:
+            return _result("error", reason="exec")
+
+        if proc.returncode == 0:
+            return _result("clean")
+        if proc.returncode != 2:
+            return _result("error", reason="exec")
+        try:
+            with open(report_path, "r", encoding="utf-8") as fh:
+                report = json.load(fh)
+            findings = sanitize(report)
+        except (OSError, ValueError, ReportError):
+            return _result("error", reason="report")
+        if not findings:
+            # 종료 코드 2인데 탐지가 0건이면 정상 상태가 아니다.
+            return _result("error", reason="report")
+        return _result("found", findings)
+    finally:
+        _remove(report_path)

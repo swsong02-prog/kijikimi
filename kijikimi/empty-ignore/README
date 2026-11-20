@@ -1,0 +1,2 @@
+이 폴더는 비어 있어야 합니다. gitleaks의 --gitleaks-ignore-path로 지정해서,
+검사 대상 저장소의 .gitleaksignore 파일이 탐지를 숨기지 못하게 합니다.

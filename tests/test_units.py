@@ -1,0 +1,228 @@
+import hashlib
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from kijikimi import comment, explain, render, rules, scan  # noqa: E402
+from kijikimi.budget import Budget  # noqa: E402
+from kijikimi.sanitize import ReportError, sanitize  # noqa: E402
+from tests.helpers import fresh_budget, sha, synthetic_aws_key  # noqa: E402
+
+FAKE = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_gitleaks.py")]
+
+
+class FakeClock:
+    def __init__(self, t=0.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+class BudgetTest(unittest.TestCase):
+    def test_reserve_and_caps(self):
+        clk = FakeClock(0)
+        b = Budget(0, total=45, clock=clk)
+        self.assertEqual(b.for_step(15), 15)
+        clk.t = 30
+        self.assertEqual(b.for_step(15), 7)      # 45-30-8
+        clk.t = 40
+        self.assertEqual(b.for_step(15), 0)
+        self.assertEqual(b.for_api(), 5)
+        clk.t = 50
+        self.assertTrue(b.over())
+        self.assertEqual(b.for_api(), 1)          # 늦어도 댓글은 1회 시도
+
+
+class SanitizeTest(unittest.TestCase):
+    def test_keeps_only_safe_fields(self):
+        key = synthetic_aws_key()
+        raw = [{"RuleID": "aws-access-token", "File": "src/a.js", "StartLine": 3, "Commit": sha("b"),
+                "Secret": key, "Match": key, "Fingerprint": "x:" + key, "Author": "a", "Email": "e"}]
+        out = sanitize(raw)
+        self.assertEqual(out, [{"rule_label": "AWS 접근 키",
+                                "path_hash": hashlib.sha256(b"src/a.js").hexdigest(),
+                                "line": 3, "commit": sha("b")}])
+        self.assertNotIn(key, json.dumps(out))
+        self.assertNotIn("src/a.js", json.dumps(out))
+
+    def test_unknown_rule_and_bad_values(self):
+        out = sanitize([{"RuleID": "weird", "File": "", "StartLine": True, "Commit": "abc1234"}])
+        self.assertEqual(out[0]["rule_label"], rules.OTHER)
+        self.assertIsNone(out[0]["path_hash"])
+        self.assertIsNone(out[0]["line"])
+        self.assertIsNone(out[0]["commit"])
+
+    def test_bad_shape(self):
+        with self.assertRaises(ReportError):
+            sanitize({"a": 1})
+        with self.assertRaises(ReportError):
+            sanitize(["x"])
+
+    def test_dedupe(self):
+        item = {"RuleID": "aws-access-token", "File": "a", "StartLine": 1, "Commit": sha("c")}
+        self.assertEqual(len(sanitize([item, dict(item)])), 1)
+
+
+class ScanFakeTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.repo = tempfile.mkdtemp()
+
+    def run_mode(self, mode, budget=None, **extra):
+        os.environ["FAKE_MODE"] = mode
+        os.environ.update(extra)
+        return scan.run_scan(self.repo, sha("1"), sha("2"), self.tmp, "9-1", budget or fresh_budget(), gitleaks=FAKE)
+
+    def leftovers(self):
+        return [p for p in os.listdir(self.tmp) if p.startswith("gl-")]
+
+    def test_clean(self):
+        self.assertEqual(self.run_mode("clean")["status"], "clean")
+
+    def test_found_and_raw_deleted(self):
+        key = synthetic_aws_key()
+        r = self.run_mode("found", FAKE_SECRET=key)
+        self.assertEqual(r["status"], "found")
+        self.assertEqual(len(r["findings"]), 1)
+        self.assertNotIn(key, json.dumps(r))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_bad_json_is_error(self):
+        r = self.run_mode("badjson")
+        self.assertEqual((r["status"], r["reason"]), ("error", "report"))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_exit2_without_findings_is_error(self):
+        self.assertEqual(self.run_mode("empty2")["status"], "error")
+
+    def test_other_exit_is_error(self):
+        self.assertEqual(self.run_mode("crash")["reason"], "exec")
+
+    def test_timeout(self):
+        r = self.run_mode("hang", budget=Budget(0, total=10, clock=FakeClock(0)))  # for_step = 2초
+        self.assertEqual((r["status"], r["reason"]), ("error", "timeout"))
+
+    def test_old_reports_cleaned(self):
+        open(os.path.join(self.tmp, "gl-old-1.json"), "w").close()
+        self.run_mode("clean")
+        self.assertEqual(self.leftovers(), [])
+
+    def test_bad_sha_input(self):
+        r = scan.run_scan(self.repo, "main", sha("2"), self.tmp, "1-1", fresh_budget(), gitleaks=FAKE)
+        self.assertEqual((r["status"], r["reason"]), ("error", "input"))
+
+    def test_command_pins_config(self):
+        cmd = scan.build_command("gitleaks", self.repo, sha("1"), sha("2"), "/tmp/r.json")
+        self.assertIn("--config", cmd)
+        self.assertIn("--ignore-gitleaks-allow", cmd)
+        self.assertIn("--gitleaks-ignore-path", cmd)
+        self.assertIn("--redact", cmd)
+
+
+class ExplainTest(unittest.TestCase):
+    F = [{"rule_label": "AWS 접근 키", "path_hash": None, "line": 1, "commit": None}]
+
+    def test_validate(self):
+        good = "AWS 키가 공개되면 다른 사람이 내 계정으로 서버를 만들 수 있어요. 파일에서 지워도 커밋 기록에 남아요."
+        self.assertEqual(explain.validate(good), good)
+        for bad in ["", "a" * 10, "키" * 401, "자세한 내용은 https://example.com 에서 확인해요.",
+                    "`git rm` 명령으로 지우면 해결돼요.", "파일만 삭제하면 됩니다 걱정 마세요.",
+                    "키는 AKIAABCDEFGHIJKLMNOP 이에요 위험해요.", "- 위험해요 정말 위험해요",
+                    "src/config.js 파일이 위험해요."]:
+            self.assertIsNone(explain.validate(bad), bad)
+
+    def test_prompt_has_no_location(self):
+        p = explain.build_prompt(explain.label_counts(self.F + self.F))
+        self.assertIn("AWS 접근 키: 2건", p)
+
+    def test_fallbacks(self):
+        def boom(*a):
+            raise TimeoutError()
+        text, src = explain.explain(self.F, fresh_budget(), "http://x", "m", caller=boom)
+        self.assertEqual(src, "template")
+        self.assertIn("커밋 기록", text)
+        text, src = explain.explain(self.F, fresh_budget(), "http://x", "m", caller=lambda *a: "rm -rf 하세요")
+        self.assertEqual(src, "template")
+        text, src = explain.explain(self.F, Budget(0, total=12, clock=FakeClock(0)), "http://x", "m",
+                                    caller=lambda *a: "위험해요. 커밋 기록에 남아요.")
+        self.assertEqual(src, "template")  # 예산 4초 < 5초
+
+    def test_ai_used(self):
+        seen = {}
+
+        def fake(url, model, prompt, timeout):
+            seen["prompt"] = prompt
+            return "AWS 키가 새면 남이 내 계정을 쓸 수 있어요. 지워도 커밋 기록에 남아요."
+        text, src = explain.explain(self.F, fresh_budget(), "http://x", "m", caller=fake)
+        self.assertEqual(src, "ai")
+        self.assertIn("AWS 접근 키: 1건", seen["prompt"])
+        self.assertNotIn("diff", seen["prompt"])
+
+
+class RenderTest(unittest.TestCase):
+    def test_found_links_use_full_sha_and_no_path(self):
+        a = "abcdef1" + "0" * 33
+        b = "abcdef1" + "1" * 33
+        ph = hashlib.sha256(b"secret/dir/file.txt").hexdigest()
+        fs = [{"rule_label": "AWS 접근 키", "path_hash": ph, "line": 12, "commit": a},
+              {"rule_label": "AWS 접근 키", "path_hash": ph, "line": 3, "commit": b},
+              {"rule_label": rules.OTHER, "path_hash": None, "line": None, "commit": None}]
+        body = render.render_found("o/r", fs, "설명", "ai", "qwen2.5:3b")
+        self.assertTrue(body.startswith(render.MARKER))
+        self.assertIn(f"https://github.com/o/r/commit/{a}#diff-{ph}R12", body)
+        self.assertIn(f"https://github.com/o/r/commit/{b}#diff-{ph}R3", body)
+        self.assertIn("위치 확인 불가", body)
+        self.assertNotIn("secret/dir", body)
+        self.assertIn("위험 3건", body)
+
+    def test_bad_repo(self):
+        with self.assertRaises(ValueError):
+            render.render_found("o/r)](javascript:", [], "x", "ai", "m")
+
+    def test_clean_and_error(self):
+        self.assertIn("탐지 없음", render.render_clean())
+        self.assertIn("깨끗하다", render.render_error("timeout"))
+
+
+class FakeGH:
+    def __init__(self, head, comments):
+        self.repo = "o/r"
+        self.head = head
+        self.comments = comments
+        self.calls = []
+
+    def request(self, method, path, body=None, timeout=5.0):
+        self.calls.append((method, path))
+        if path.startswith("/repos/o/r/pulls/"):
+            return {"head": {"sha": self.head}}
+        if method == "GET":
+            page = int(path.split("&page=")[1])
+            return self.comments[(page - 1) * 100: page * 100]
+        return {"id": 1}
+
+
+class CommentTest(unittest.TestCase):
+    def test_stale_head_skips(self):
+        gh = FakeGH(sha("9"), [])
+        self.assertEqual(comment.post_result(gh, "1", sha("8"), "b", fresh_budget()), "stale")
+        self.assertEqual([c[0] for c in gh.calls], ["GET"])
+
+    def test_paginates_and_updates_only_bot(self):
+        others = [{"id": i, "user": {"login": "human"}, "body": render.MARKER + " fake"} for i in range(150)]
+        bot = {"id": 999, "user": {"login": "github-actions[bot]"}, "body": render.MARKER + "\nold"}
+        gh = FakeGH(sha("1"), others + [bot])
+        self.assertEqual(comment.post_result(gh, "1", sha("1"), "b", fresh_budget()), "updated")
+        self.assertIn(("PATCH", "/repos/o/r/issues/comments/999"), gh.calls)
+
+    def test_creates_when_missing(self):
+        gh = FakeGH(sha("1"), [])
+        self.assertEqual(comment.post_result(gh, "1", sha("1"), "b", fresh_budget()), "created")
+
+
+if __name__ == "__main__":
+    unittest.main()
