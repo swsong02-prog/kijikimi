@@ -74,16 +74,31 @@ def post_result(gh, pr, head_sha, body, budget):
     if current_head(gh, pr, budget) != head_sha:
         return "stale"
     cid = find_bot_comment(gh, pr, budget)
+    if current_head(gh, pr, budget) != head_sha:      # 댓글 목록을 보는 사이 새 커밋이 왔는지 쓰기 직전에 다시 확인
+        return "stale"
     if cid is not None:
         gh.request("PATCH", f"/repos/{gh.repo}/issues/comments/{cid}", {"body": body}, timeout=budget.for_api())
         outcome = "updated"
     else:
-        gh.request("POST", f"/repos/{gh.repo}/issues/{pr}/comments", {"body": body}, timeout=budget.for_api())
+        created = gh.request("POST", f"/repos/{gh.repo}/issues/{pr}/comments", {"body": body}, timeout=budget.for_api())
+        cid = (created or {}).get("id")
         outcome = "created"
     try:
-        if current_head(gh, pr, budget) != head_sha:
-            # 쓰는 사이 새 커밋이 들어옴. 다음 실행이 이 댓글을 덮어쓴다(대기 중인 실행이 있음).
+        if current_head(gh, pr, budget) != head_sha and cid is not None:
+            # 쓰는 사이 새 커밋이 들어옴. 다음 실행이 실패해도 이 결과가 최신처럼 보이지 않게 표시해 둔다.
+            gh.request("PATCH", f"/repos/{gh.repo}/issues/comments/{cid}", {"body": stale_body(body)},
+                       timeout=budget.for_api())
             outcome += "-stale"
     except GitHubError:
         pass
     return outcome
+
+
+STALE_NOTE = ("> **이 결과는 이전 커밋 기준이에요.** 검사하는 사이 새 커밋이 올라왔어요. "
+              "새 커밋 검사가 끝나면 이 댓글이 바뀌어요. 계속 이대로면 Actions에서 다시 실행해 주세요.")
+
+
+def stale_body(body):
+    if body.startswith(MARKER):
+        return MARKER + "\n\n" + STALE_NOTE + body[len(MARKER):]
+    return MARKER + "\n\n" + STALE_NOTE + "\n\n" + body

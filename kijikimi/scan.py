@@ -48,7 +48,9 @@ def build_command(gitleaks, repo_dir, base, head, report_path):
         "--ignore-gitleaks-allow",
         "--report-format", "json",
         "--report-path", report_path,
-        f"--log-opts={base}..{head}",
+        # 머지 커밋도 검사한다. remerge: 자동 머지 결과와 실제 머지 결과의 차이(=충돌 해결 때 손으로 넣은 내용)만 본다.
+        # first-parent는 기본 브랜치에서 따라 들어온 예전 키까지 이번 PR 탓으로 돌리므로 쓰지 않는다 (git 2.36 이상 필요).
+        f"--log-opts=--diff-merges=remerge {base}..{head}",
         os.path.abspath(repo_dir),
     ]
 

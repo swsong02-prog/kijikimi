@@ -198,6 +198,8 @@ class FakeGH:
 
     def request(self, method, path, body=None, timeout=5.0):
         self.calls.append((method, path))
+        if body is not None:
+            self.last_body = body.get("body")
         if path.startswith("/repos/o/r/pulls/"):
             return {"head": {"sha": self.head}}
         if method == "GET":
@@ -237,7 +239,11 @@ class RevisionTest(unittest.TestCase):
         fs = [{"rule_label": "AWS 접근 키", "path_hash": None, "line": i + 1, "commit": sha("a")} for i in range(25)]
         body = render.render_found("o/r", fs, "x", "template", "m")
         self.assertIn("위험 25건", body)
-        self.assertIn("외 5건", body)
+        self.assertNotIn("일부만 표시", body)
+        fs2 = [dict(fs[0], line=i + 1) for i in range(render.MAX_ROWS + 3)]
+        body2 = render.render_found("o/r", fs2, "x", "template", "m")
+        self.assertIn("일부만 표시", body2)
+        self.assertIn("3건은", body2)
 
     def test_r3_advice_sentences_dropped(self):
         for bad in ["키가 노출됐지만 파일을 지웠다면 이제 안전해요. 커밋 기록에 남아요.",
@@ -278,7 +284,24 @@ class RevisionTest(unittest.TestCase):
                 gh.head = sha("2")
             return r
         gh.request = req
-        self.assertEqual(comment.post_result(gh, "1", sha("1"), "b", fresh_budget()), "created-stale")
+        self.assertEqual(comment.post_result(gh, "1", sha("1"), render.MARKER + "\nresult", fresh_budget()),
+                         "created-stale")
+        patches = [c for c in gh.calls if c[0] == "PATCH"]
+        self.assertEqual(len(patches), 1)
+        self.assertIn("이전 커밋 기준", gh.last_body)
+
+    def test_r3_head_rechecked_after_pagination(self):
+        gh = FakeGH(sha("1"), [])
+        orig = gh.request
+
+        def req(method, path, body=None, timeout=5.0):
+            r = orig(method, path, body, timeout)
+            if "/comments?" in path:
+                gh.head = sha("2")       # 목록 조회 중 새 커밋
+            return r
+        gh.request = req
+        self.assertEqual(comment.post_result(gh, "1", sha("1"), "b", fresh_budget()), "stale")
+        self.assertFalse(any(m in ("POST", "PATCH") for m, _ in gh.calls))
 
 
 if __name__ == "__main__":

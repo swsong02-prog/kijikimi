@@ -2,7 +2,7 @@
 import re
 
 MARKER = "<!-- kijikimi -->"
-MAX_ROWS = 20
+MAX_ROWS = 100
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
@@ -73,12 +73,13 @@ def render_found(repo, findings, why, source, model, timing=None):
     for i, f in enumerate(findings[:MAX_ROWS], 1):
         loc, commit = _location(repo, f)
         rows.append(f"| {i} | {loc} | {commit} | {f['rule_label']} |")
-    if len(findings) > MAX_ROWS:
-        rows.append(f"| | 외 {len(findings) - MAX_ROWS}건 | | |")
+    truncated = len(findings) > MAX_ROWS
     return "\n\n".join([
         MARKER,
         f"### 키지킴이 검사 결과: 위험 {len(findings)}건",
         "\n".join(rows),
+        *([f"> **결과 일부만 표시했어요.** 위치 {len(findings) - MAX_ROWS}건은 댓글 길이 제한 때문에 빠졌어요. "
+           "내 컴퓨터에서 `gitleaks git --redact` 로 이 브랜치를 검사하면 전체 위치를 볼 수 있어요."] if truncated else []),
         "### 왜 위험한가요?\n" + why,
         STEPS,
         footer(source, model, timing),

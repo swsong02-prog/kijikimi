@@ -90,6 +90,35 @@ class IntegrationTest(unittest.TestCase):
         r = self.scan(head)
         self.assertEqual(r["status"], "found", r)
 
+    def _conflict_setup(self):
+        commit_file(self.repo, "f.txt", "a\n")
+        git(self.repo, "checkout", "-q", "-b", "pr")
+        commit_file(self.repo, "f.txt", "pr\n")
+        git(self.repo, "checkout", "-q", "main")
+        self.base = commit_file(self.repo, "f.txt", "main\n")
+        git(self.repo, "checkout", "-q", "pr")
+
+    def test_merge_conflict_resolution_secret_found(self):
+        self._conflict_setup()
+        subprocess.run(["git", "-C", self.repo, "merge", "-q", "main"], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+        key = synthetic_aws_key()
+        head = commit_file(self.repo, "f.txt", f"k={key}\n", "merge")
+        r = self.scan(head)
+        self.assertEqual(r["status"], "found", r)
+        self.assertEqual(r["findings"][0]["commit"], head)
+
+    def test_merging_base_with_old_secret_stays_clean(self):
+        git(self.repo, "checkout", "-q", "-b", "pr")
+        commit_file(self.repo, "p.txt", "pr\n")
+        git(self.repo, "checkout", "-q", "main")
+        key = synthetic_aws_key()
+        self.base = commit_file(self.repo, "m.txt", f"k={key}\n")
+        git(self.repo, "checkout", "-q", "pr")
+        git(self.repo, "merge", "-q", "--no-edit", "main")
+        head = git(self.repo, "rev-parse", "HEAD")
+        self.assertEqual(self.scan(head)["status"], "clean")
+
     def test_s1_run_py_dry_run_output(self):
         key = synthetic_aws_key()
         head = commit_file(self.repo, "cfg.env", f"AWS_KEY={key}\n")
