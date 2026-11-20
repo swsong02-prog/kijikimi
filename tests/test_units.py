@@ -76,10 +76,10 @@ class ScanFakeTest(unittest.TestCase):
     def run_mode(self, mode, budget=None, **extra):
         os.environ["FAKE_MODE"] = mode
         os.environ.update(extra)
-        return scan.run_scan(self.repo, sha("1"), sha("2"), self.tmp, "9-1", budget or fresh_budget(), gitleaks=FAKE)
+        return scan.run_scan(self.repo, sha("1"), sha("2"), self.tmp, budget or fresh_budget(), gitleaks=FAKE)
 
     def leftovers(self):
-        return [p for p in os.listdir(self.tmp) if p.startswith("gl-")]
+        return os.listdir(self.tmp)
 
     def test_clean(self):
         self.assertEqual(self.run_mode("clean")["status"], "clean")
@@ -107,13 +107,31 @@ class ScanFakeTest(unittest.TestCase):
         r = self.run_mode("hang", budget=Budget(0, total=10, clock=FakeClock(0)))  # for_step = 2초
         self.assertEqual((r["status"], r["reason"]), ("error", "timeout"))
 
-    def test_old_reports_cleaned(self):
-        open(os.path.join(self.tmp, "gl-old-1.json"), "w").close()
+    def test_only_stale_workdirs_cleaned(self):
+        old = os.path.join(self.tmp, "kijikimi-old")
+        live = os.path.join(self.tmp, "kijikimi-live")
+        os.mkdir(old)
+        os.mkdir(live)
+        os.utime(old, (0, 0))                      # 아주 오래된 잔여물
         self.run_mode("clean")
+        self.assertEqual(self.leftovers(), ["kijikimi-live"])   # 진행 중일 수 있는 폴더는 남김
+
+    def test_concurrent_runs_use_separate_reports(self):
+        import threading
+        key = synthetic_aws_key()
+        results = []
+
+        def one():
+            results.append(scan.run_scan(self.repo, sha("1"), sha("2"), self.tmp, fresh_budget(), gitleaks=FAKE))
+        os.environ.update(FAKE_MODE="found", FAKE_SECRET=key)
+        ts = [threading.Thread(target=one) for _ in range(4)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        self.assertEqual([r["status"] for r in results], ["found"] * 4)
         self.assertEqual(self.leftovers(), [])
 
     def test_bad_sha_input(self):
-        r = scan.run_scan(self.repo, "main", sha("2"), self.tmp, "1-1", fresh_budget(), gitleaks=FAKE)
+        r = scan.run_scan(self.repo, "main", sha("2"), self.tmp, fresh_budget(), gitleaks=FAKE)
         self.assertEqual((r["status"], r["reason"]), ("error", "input"))
 
     def test_command_pins_config(self):

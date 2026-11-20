@@ -35,7 +35,6 @@ def main():
     head = env("HEAD_SHA", "")
     target = env("KIJIKIMI_TARGET", "target")
     tmpdir = env("RUNNER_TEMP", "/tmp")
-    tag = f"{env('GITHUB_RUN_ID', '0')}-{env('GITHUB_RUN_ATTEMPT', '0')}"
     gitleaks = env("KIJIKIMI_GITLEAKS", os.path.expanduser("~/bin/gitleaks"))
     llm_url = env("OLLAMA_URL", "http://localhost:11434")
     model = env("KIJIKIMI_MODEL", "qwen2.5:3b")
@@ -44,11 +43,9 @@ def main():
     if not re.fullmatch(r"[0-9]{1,9}", pr) and not dry_run:
         log("PR 번호 없음 → 종료")
         return 1
-    if not re.fullmatch(r"[0-9]{1,9}", re.sub(r"\D", "", tag)):
-        tag = "0-0"
 
     # ① 스캔
-    result = scan.run_scan(target, base, head, tmpdir, tag, budget, gitleaks=gitleaks)
+    result = scan.run_scan(target, base, head, tmpdir, budget, gitleaks=gitleaks)
     status, findings = result["status"], result["findings"]
     log(f"scan status={status} findings={len(findings)} reason={result['reason']} t={budget.elapsed():.1f}s")
 

@@ -6,7 +6,10 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
+import time
 
 from .sanitize import ReportError, sanitize
 
@@ -15,6 +18,8 @@ FIXED_CONFIG = os.path.join(HERE, "gitleaks.toml")
 EMPTY_IGNORE_DIR = os.path.join(HERE, "empty-ignore")
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 GITLEAKS_TIMEOUT_CAP_S = 15
+STALE_AFTER_S = 600   # 이보다 오래된 kijikimi-* 임시 폴더만 이전 중단 실행의 잔여물로 보고 지운다
+WORKDIR_PREFIX = "kijikimi-"
 
 
 def _result(status, findings=None, reason=None):
@@ -28,9 +33,15 @@ def _remove(path):
         pass
 
 
-def cleanup_old_reports(tmpdir):
-    for p in glob.glob(os.path.join(tmpdir, "gl-*.json")):
-        _remove(p)
+def cleanup_stale_workdirs(tmpdir, now=None):
+    """다른 실행이 쓰고 있을 수 있으므로 STALE_AFTER_S보다 오래된 폴더만 지운다."""
+    now = time.time() if now is None else now
+    for p in glob.glob(os.path.join(tmpdir, WORKDIR_PREFIX + "*")):
+        try:
+            if os.path.isdir(p) and now - os.path.getmtime(p) > STALE_AFTER_S:
+                shutil.rmtree(p, ignore_errors=True)
+        except OSError:
+            pass
 
 
 def build_command(gitleaks, repo_dir, base, head, report_path):
@@ -55,25 +66,27 @@ def build_command(gitleaks, repo_dir, base, head, report_path):
     ]
 
 
-def run_scan(repo_dir, base, head, tmpdir, tag, budget, gitleaks="gitleaks"):
+def run_scan(repo_dir, base, head, tmpdir, budget, gitleaks="gitleaks"):
     if not (isinstance(base, str) and HEX40.match(base) and isinstance(head, str) and HEX40.match(head)):
         return _result("error", reason="input")
     if not os.path.isdir(repo_dir) or not os.path.isdir(tmpdir):
         return _result("error", reason="input")
 
-    cleanup_old_reports(tmpdir)
-    report_path = os.path.join(tmpdir, f"gl-{tag}.json")
-
+    cleanup_stale_workdirs(tmpdir)
     timeout = budget.for_step(GITLEAKS_TIMEOUT_CAP_S)
     if timeout < 1:
         return _result("error", reason="timeout")
+
+    # 이 실행만 쓰는 폴더 (권한 700). 보고서 이름이 다른 실행과 겹치지 않는다.
+    workdir = tempfile.mkdtemp(prefix=WORKDIR_PREFIX, dir=tmpdir)
+    report_path = os.path.join(workdir, "report.json")
 
     env = {k: v for k, v in os.environ.items() if not k.startswith("GITLEAKS_")}
     try:
         try:
             proc = subprocess.run(
                 build_command(gitleaks, repo_dir, base, head, report_path),
-                cwd=tmpdir,
+                cwd=workdir,
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -101,3 +114,4 @@ def run_scan(repo_dir, base, head, tmpdir, tag, budget, gitleaks="gitleaks"):
         return _result("found", findings)
     finally:
         _remove(report_path)
+        shutil.rmtree(workdir, ignore_errors=True)

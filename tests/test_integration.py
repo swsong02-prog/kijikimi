@@ -28,7 +28,7 @@ class IntegrationTest(unittest.TestCase):
         self.base = init_repo(self.repo)
 
     def scan(self, head):
-        return scan.run_scan(self.repo, self.base, head, self.tmp, "1-1", fresh_budget(), gitleaks=GITLEAKS)
+        return scan.run_scan(self.repo, self.base, head, self.tmp, fresh_budget(), gitleaks=GITLEAKS)
 
     def assert_no_secret(self, secret, *texts):
         for t in texts:
@@ -50,7 +50,7 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(f["path_hash"], hashlib.sha256(b"src/config.js").hexdigest())
         body = render.render_found("o/r", r["findings"], "설명", "template", "m")
         self.assert_no_secret(key, body, json.dumps(r))
-        self.assertEqual([p for p in os.listdir(self.tmp) if p.startswith("gl-")], [])
+        self.assertEqual(os.listdir(self.tmp), [])
 
         # A12: 다음 커밋에서 앞에 5줄 추가해도 탐지 커밋·줄은 첫 커밋 기준
         head2 = commit_file(self.repo, "src/config.js", filler(5) + filler(11) + f'const k = "{key}";\n')
