@@ -171,8 +171,29 @@ class ScanFakeTest(unittest.TestCase):
 class ExplainTest(unittest.TestCase):
     F = [{"rule_label": "AWS 접근 키", "path_hash": None, "line": 1, "commit": None}]
 
+    def test_validate_markup_and_dangling(self):
+        """실제 모델 비교(11/21)에서 나온 출력: 굵게 표시·중간 목록·맥락 없는 시작은 템플릿으로."""
+        for bad in [
+            "토큰이 노출되면 **계정 권한으로 코드를 바꿀 수 있어요**.",
+            "AWS 키가 노출되면 다음 피해가 생길 수 있어요: 1. 데이터가 유출될 수 있어요.",
+            "그러면 사용자들이 잘못된 정보를 받거나 피싱을 당할 수 있어요.",
+            "이 키는 가짜 키일 수 있어서 피해가 생길 수 있는 정도는 크지 않아요.",
+            "가짜라서 유출돼도 위험은 낮을 수 있어요.",
+            "웹훅 주소는 아마 바뀌었을 거예요. 이를 통해 정보가 유출될 수 있어요.",
+        ]:
+            self.assertIsNone(explain.validate(bad), bad)
+        # '가짜 알림'처럼 피해를 말하는 문장은 남긴다
+        self.assertIsNotNone(explain.validate("웹훅 주소가 새면 누구나 우리 채널에 가짜 알림을 보낼 수 있어요."))
+        ok = "웹훅 주소가 새면 누구나 우리 채널에 피싱 링크를 보낼 수 있어요. 이로 인해 팀원이 속을 수 있어요."
+        self.assertIsNotNone(explain.validate(ok))
+
+    def test_prompt_grounded_in_fixed_facts(self):
+        p = explain.build_prompt([("Slack 웹훅 주소", 1)])
+        self.assertIn(rules.WHY["Slack 웹훅 주소"], p)
+        self.assertNotIn("커밋 기록에 남는다는 점을 꼭", p)
+
     def test_validate(self):
-        good = "AWS 키가 공개되면 다른 사람이 내 계정으로 서버를 만들 수 있어요. 파일에서 지워도 커밋 기록에 남아요."
+        good ="AWS 키가 공개되면 다른 사람이 내 계정으로 서버를 만들 수 있어요. 파일에서 지워도 커밋 기록에 남아요."
         self.assertEqual(explain.validate(good), "AWS 키가 공개되면 다른 사람이 내 계정으로 서버를 만들 수 있어요.")
         for bad in ["", "a" * 10, "키" * 401, "자세한 내용은 https://example.com 에서 확인해요.",
                     "`git rm` 명령으로 지우면 해결돼요.", "파일만 삭제하면 됩니다 걱정 마세요.",
@@ -202,6 +223,11 @@ class ExplainTest(unittest.TestCase):
         import time as _t
 
         class Slow(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):                 # /api/version: 살아 있는 척 → 생성 요청까지 간다
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"version":"test"}')
+
             def do_POST(self):
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -228,6 +254,21 @@ class ExplainTest(unittest.TestCase):
             self.assertLess(_t.time() - t0, 8)
         finally:
             srv.shutdown()
+
+    def test_probe_down_skips_llm_fast(self):
+        """Ollama가 꺼져 있으면(확인 실패) 생성 요청을 보내지 않고 바로 고정 문장."""
+        import time as _t
+        called = []
+
+        def hang_probe(url):
+            _t.sleep(10)          # mirrored 네트워크처럼 응답 없이 기다림
+
+        t0 = _t.time()
+        text, src = explain.explain(self.F, fresh_budget(), "http://x", "m",
+                                    caller=lambda *a: called.append(1) or "x", probe=hang_probe)
+        self.assertEqual(src, "template")
+        self.assertEqual(called, [])
+        self.assertLess(_t.time() - t0, 3)
 
     def test_ai_used(self):
         seen = {}
