@@ -58,7 +58,7 @@ PR 열림/커밋 추가
 
 ```bash
 # 1) 봇 코드 (태그 버전으로 고정)
-git clone --branch v0.3 <이 저장소> ~/kijikimi
+git clone --branch v0.4 <이 저장소> ~/kijikimi
 
 # 2) gitleaks
 #    https://github.com/gitleaks/gitleaks/releases 에서 linux_x64 받아 ~/bin/gitleaks 에 둔다
