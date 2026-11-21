@@ -59,7 +59,10 @@ def build_command(gitleaks, repo_dir, base, head):
         # 머지 커밋도 검사한다. remerge: 자동 머지 결과와 실제 머지 결과의 차이(=충돌 해결 때 손으로 넣은 내용)만 본다.
         # first-parent는 기본 브랜치에서 따라 들어온 예전 키까지 이번 PR 탓으로 돌리므로 쓰지 않는다 (git 2.36 이상 필요).
         f"--log-opts=--diff-merges=remerge {base}..{head}",
-        os.path.abspath(repo_dir),
+        # 작업 트리가 아니라 .git 폴더를 넘긴다. gitleaks는 --gitleaks-ignore-path와 별개로
+        # "검사 대상 폴더/.gitleaksignore"를 항상 읽기 때문에, 작업 트리를 넘기면 PR이 넣은
+        # .gitleaksignore(지문 목록)로 자기 키를 숨길 수 있다. .git 안에는 PR이 파일을 넣을 수 없다.
+        os.path.join(os.path.abspath(repo_dir), ".git"),
     ]
 
 
@@ -67,6 +70,9 @@ def run_scan(repo_dir, base, head, tmpdir, budget, gitleaks="gitleaks"):
     if not (isinstance(base, str) and HEX40.match(base) and isinstance(head, str) and HEX40.match(head)):
         return _result("error", reason="input")
     if not os.path.isdir(repo_dir) or not os.path.isdir(tmpdir):
+        return _result("error", reason="input")
+    git_dir = os.path.join(repo_dir, ".git")
+    if os.path.islink(git_dir) or not os.path.isdir(git_dir):
         return _result("error", reason="input")
 
     cleanup_stale_workdirs(tmpdir)

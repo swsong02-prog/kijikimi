@@ -72,6 +72,7 @@ class ScanFakeTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.repo = tempfile.mkdtemp()
+        os.mkdir(os.path.join(self.repo, ".git"))
 
     def run_mode(self, mode, budget=None, **extra):
         os.environ["FAKE_MODE"] = mode
@@ -106,6 +107,12 @@ class ScanFakeTest(unittest.TestCase):
     def test_timeout(self):
         r = self.run_mode("hang", budget=Budget(0, total=10, clock=FakeClock(0)))  # for_step = 2초
         self.assertEqual((r["status"], r["reason"]), ("error", "timeout"))
+
+    def test_requires_real_git_dir(self):
+        os.rmdir(os.path.join(self.repo, ".git"))
+        self.assertEqual(self.run_mode("clean")["reason"], "input")
+        os.symlink(self.tmp, os.path.join(self.repo, ".git"))
+        self.assertEqual(self.run_mode("clean")["reason"], "input")
 
     def test_only_stale_workdirs_cleaned(self):
         old = os.path.join(self.tmp, "kijikimi-old")
@@ -153,6 +160,7 @@ class ScanFakeTest(unittest.TestCase):
 
     def test_command_pins_config(self):
         cmd = scan.build_command("gitleaks", self.repo, sha("1"), sha("2"))
+        self.assertEqual(cmd[-1], os.path.join(os.path.abspath(self.repo), ".git"))   # 작업 트리가 아닌 .git
         self.assertEqual(cmd[cmd.index("--report-path") + 1], "-")   # 디스크에 보고서를 쓰지 않음
         self.assertIn("--config", cmd)
         self.assertIn("--ignore-gitleaks-allow", cmd)

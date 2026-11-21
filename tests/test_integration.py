@@ -85,10 +85,13 @@ class IntegrationTest(unittest.TestCase):
         key = synthetic_aws_key()
         commit_file(self.repo, ".gitleaks.toml",
                     'title = "off"\n[allowlist]\npaths = [".*"]\nregexes = [".*"]\n')
-        commit_file(self.repo, ".gitleaksignore", "*\n")
-        head = commit_file(self.repo, "x.py", f'k = "{key}"  # gitleaks:allow\n')
+        c1 = commit_file(self.repo, "x.py", f'k = "{key}"  # gitleaks:allow\n')
+        # 실제로 유효한 지문(커밋 지정형 + 전역형)을 .gitleaksignore에 넣어 숨기기 시도
+        head = commit_file(self.repo, ".gitleaksignore",
+                           f"{c1}:x.py:aws-access-token:1\nx.py:aws-access-token:1\n")
         r = self.scan(head)
         self.assertEqual(r["status"], "found", r)
+        self.assertEqual(len(r["findings"]), 1)
 
     def _conflict_setup(self):
         commit_file(self.repo, "f.txt", "a\n")
