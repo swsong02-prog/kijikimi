@@ -54,7 +54,9 @@ def current_head(gh, pr, budget):
     return data["head"]["sha"]
 
 
-def find_bot_comment(gh, pr, budget):
+def find_bot_comments(gh, pr, budget):
+    """이 PR의 봇 댓글 id를 오래된 순으로 모두 찾는다."""
+    found = []
     for page in range(1, MAX_PAGES + 1):
         items = gh.request(
             "GET",
@@ -63,14 +65,33 @@ def find_bot_comment(gh, pr, budget):
         ) or []
         for c in items:
             if (c.get("user") or {}).get("login") == BOT_LOGIN and (c.get("body") or "").startswith(MARKER):
-                return c["id"]
+                found.append(c["id"])
         if len(items) < PER_PAGE:
-            return None
+            return sorted(found)
         if budget.remaining() < 6:
             # 다 못 봤는데 새 댓글을 만들면 중복이 생긴다 → 명시적 실패
             raise GitHubError("comment pagination over budget")
     # 끝까지 못 봤는데 새 댓글을 만들면 중복이 생긴다 → 실패로 처리
     raise GitHubError("comment pagination limit")
+
+
+def find_bot_comment(gh, pr, budget):
+    """가장 오래된 봇 댓글 하나를 '이 PR의 댓글'로 쓴다. 나머지는 지운다.
+
+    시간 초과로 포기한 POST도 서버에서는 나중에 처리될 수 있다(이미 보낸 요청은 취소할 수 없다).
+    그렇게 생긴 중복 댓글은 다음 실행이 여기서 정리한다.
+    """
+    ids = find_bot_comments(gh, pr, budget)
+    for extra in ids[1:]:
+        try:
+            gh.request("DELETE", f"/repos/{gh.repo}/issues/comments/{extra}", timeout=budget.for_lookup())
+        except GitHubError:
+            pass
+    return ids[0] if ids else None
+
+
+def _same(a, b):
+    return " ".join((a or "").split()) == " ".join((b or "").split())
 
 
 IN_PROGRESS = ("### 키지킴이: 최신 커밋 `{short}` 검사 중이에요\n\n"
@@ -101,18 +122,35 @@ def post_result(gh, pr, head_sha, body, budget, cid=None, known=False):
         cid = find_bot_comment(gh, pr, budget)
     if current_head(gh, pr, budget) != head_sha:      # 쓰기 직전 확인
         return "stale"
-    if cid is not None:
+    try:
+        if cid is not None:
+            gh.request("PATCH", f"/repos/{gh.repo}/issues/comments/{cid}", {"body": body}, timeout=budget.for_api())
+            outcome = "updated"
+        else:
+            created = gh.request("POST", f"/repos/{gh.repo}/issues/{pr}/comments", {"body": body},
+                                 timeout=budget.for_api())
+            cid = (created or {}).get("id")
+            outcome = "created"
+    except GitHubError:
+        # 결과를 모르는 쓰기(시간 초과 등). 같은 쓰기를 무작정 다시 보내지 않고, 실제 상태를 다시 읽어 맞춘다.
+        # (POST를 다시 보내면 늦게 처리된 첫 POST와 합쳐 중복이 생긴다.)
+        cid = find_bot_comment(gh, pr, budget)
+        if cid is None or current_head(gh, pr, budget) != head_sha:
+            raise
         gh.request("PATCH", f"/repos/{gh.repo}/issues/comments/{cid}", {"body": body}, timeout=budget.for_api())
-        outcome = "updated"
-    else:
-        created = gh.request("POST", f"/repos/{gh.repo}/issues/{pr}/comments", {"body": body}, timeout=budget.for_api())
-        cid = (created or {}).get("id")
-        outcome = "created"
+        outcome = "reconciled"
     try:
         if current_head(gh, pr, budget) != head_sha and cid is not None:
             gh.request("PATCH", f"/repos/{gh.repo}/issues/comments/{cid}", {"body": stale_body(body)},
                        timeout=budget.for_api())
             outcome += "-stale"
+        elif cid is not None and not budget.over():
+            # 되읽기: 이전 실행이 포기했던 PATCH가 늦게 처리돼 이 결과를 덮었으면 한 번 다시 쓴다.
+            got = gh.request("GET", f"/repos/{gh.repo}/issues/comments/{cid}", timeout=budget.for_api()) or {}
+            if not _same(got.get("body"), body) and current_head(gh, pr, budget) == head_sha:
+                gh.request("PATCH", f"/repos/{gh.repo}/issues/comments/{cid}", {"body": body},
+                           timeout=budget.for_api())
+                outcome += "-repaired"
     except GitHubError:
         pass   # 이 경우에도 다음 실행이 시작하자마자 '검사 중'으로 바꾼다
     return outcome

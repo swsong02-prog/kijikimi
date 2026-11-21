@@ -320,9 +320,13 @@ class FakeGH:
             self.last_body = body.get("body")
         if path.startswith("/repos/o/r/pulls/"):
             return {"head": {"sha": self.head}}
+        if method == "GET" and "/issues/comments/" in path:          # 댓글 하나 되읽기
+            return {"id": int(path.rsplit("/", 1)[1]), "body": getattr(self, "last_body", "")}
         if method == "GET":
             page = int(path.split("&page=")[1])
             return self.comments[(page - 1) * 100: page * 100]
+        if method == "DELETE":
+            return None
         return {"id": 1}
 
 
@@ -480,6 +484,48 @@ class RevisionTest(unittest.TestCase):
         patches = [c for c in gh.calls if c[0] == "PATCH"]
         self.assertEqual(len(patches), 1)
         self.assertIn("이전 커밋 기준", gh.last_body)
+
+    def test_r6_duplicates_cleaned_oldest_kept(self):
+        """포기한 POST가 늦게 처리돼 생긴 중복: 가장 오래된 댓글을 쓰고 나머지는 지운다."""
+        bots = [{"id": i, "user": {"login": "github-actions[bot]"}, "body": render.MARKER + "\nx"} for i in (30, 10, 20)]
+        gh = FakeGH(sha("1"), bots)
+        self.assertEqual(comment.find_bot_comment(gh, "1", fresh_budget()), 10)
+        self.assertEqual(sorted(p for m, p in gh.calls if m == "DELETE"),
+                         ["/repos/o/r/issues/comments/20", "/repos/o/r/issues/comments/30"])
+
+    def test_r6_timed_out_post_reconciled_not_reposted(self):
+        """POST가 시간 초과 → POST를 다시 보내지 않고, 실제로 생긴 댓글을 찾아 PATCH."""
+        gh = FakeGH(sha("1"), [])
+        orig = gh.request
+
+        def req(method, path, body=None, timeout=5.0):
+            if method == "POST":
+                gh.calls.append((method, path))
+                # 서버에서는 처리됐지만 응답을 못 받음
+                gh.comments.append({"id": 55, "user": {"login": "github-actions[bot]"}, "body": body["body"]})
+                raise comment.GitHubError("POST deadline")
+            return orig(method, path, body, timeout)
+        gh.request = req
+        self.assertEqual(comment.post_result(gh, "1", sha("1"), render.MARKER + "\nr", fresh_budget()), "reconciled")
+        self.assertEqual(sum(1 for m, _ in gh.calls if m == "POST"), 1)
+        self.assertIn(("PATCH", "/repos/o/r/issues/comments/55"), gh.calls)
+
+    def test_r6_overwritten_by_late_old_patch_repaired(self):
+        """쓰기 뒤 되읽기에서 다른 내용(이전 실행의 늦은 PATCH)이 보이면 한 번 다시 쓴다."""
+        bot = {"id": 7, "user": {"login": "github-actions[bot]"}, "body": render.MARKER + "\nold"}
+        gh = FakeGH(sha("1"), [bot])
+        orig = gh.request
+
+        def req(method, path, body=None, timeout=5.0):
+            if method == "GET" and path.endswith("/issues/comments/7"):
+                gh.calls.append((method, path))
+                return {"id": 7, "body": render.MARKER + "\n옛 커밋 결과"}
+            return orig(method, path, body, timeout)
+        gh.request = req
+        self.assertEqual(comment.post_result(gh, "1", sha("1"), render.MARKER + "\nnew", fresh_budget()),
+                         "updated-repaired")
+        self.assertEqual(sum(1 for m, _ in gh.calls if m == "PATCH"), 2)
+        self.assertEqual(gh.last_body, render.MARKER + "\nnew")
 
     def test_r3_head_rechecked_after_pagination(self):
         gh = FakeGH(sha("1"), [])
