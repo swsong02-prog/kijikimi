@@ -85,11 +85,21 @@ class IntegrationTest(unittest.TestCase):
         body = render.render_found("o/r", r["findings"], "설명", "template", "m")
         self.assertNotIn(val, body + json.dumps(r))
 
-    def test_a14_fallback_rule_skips_tests_and_required_env(self):
-        # 엔트로피가 낮은 값: 무작위 값이면 기본 generic-api-key 규칙이 따로 잡는다 (그건 정상 동작)
-        commit_file(self.repo, "tests/test_app.py", 'S = os.getenv("SECRET_KEY", "test-secret-value")\n')
-        head = commit_file(self.repo, "app/main.py", 'S = os.environ["SECRET_KEY"]\nK = os.getenv("API_KEY", "")\n')
+    def test_a14_fallback_rule_negatives(self):
+        """필수 환경변수, 빈 기본값, 'key'로 끝나기만 하는 이름은 잡지 않는다 (Codex 7차 R2)."""
+        head = commit_file(self.repo, "app/main.py",
+                           'S = os.environ["SECRET_KEY"]\n'
+                           'K = os.getenv("API_KEY", "")\n'
+                           'M = os.getenv("MONKEY", "banana-split")\n'
+                           'T = os.getenv("TURKEY", "stuffing")\n'
+                           'C = os.getenv("CACHE_KEYSPACE", "default-space")\n')
         self.assertEqual(self.scan(head)["status"], "clean")
+
+    def test_a14_fallback_rule_scans_test_dirs_too(self):
+        """tests/ 폴더라고 빼지 않는다: 거기에도 실제 설정이 있을 수 있다 (Codex 7차 R1)."""
+        head = commit_file(self.repo, "tests/config.py", 'S = os.getenv("SECRET_KEY", "shared-production-secret")\n')
+        r = self.scan(head)
+        self.assertEqual([f["rule_label"] for f in r["findings"]], ["코드에 적힌 기본 비밀값"])
 
     def test_a8_path_contains_secret(self):
         key = synthetic_aws_key()
