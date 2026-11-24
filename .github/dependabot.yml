@@ -1,0 +1,9 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # 막 올라온(가끔은 탈취된) 버전을 바로 쓰지 않도록 7일 기다린다
+    cooldown:
+      default-days: 7
