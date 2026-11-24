@@ -6,9 +6,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
 
-permissions:
-  contents: read
-  pull-requests: write
+permissions: {}
 
 concurrency:
   group: kijikimi-${{ github.event.pull_request.number }}
@@ -16,10 +14,14 @@ concurrency:
 
 jobs:
   scan:
+    name: 비밀값 검사
     # 포크에서 온 PR은 실행하지 않는다
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, kijikimi]
     timeout-minutes: 3
+    permissions:
+      contents: read        # PR 코드와 커밋 이력을 받기 위해
+      pull-requests: write  # PR에 결과 댓글을 쓰고 갱신하기 위해 (이 작업에만 부여)
     steps:
       - name: 시작 시각 기록
         run: echo "KJ_START=$(date +%s)" >> "$GITHUB_ENV"

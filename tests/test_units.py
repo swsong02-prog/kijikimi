@@ -197,7 +197,7 @@ class ExplainTest(unittest.TestCase):
         self.assertEqual(explain.validate(good), "AWS 키가 공개되면 다른 사람이 내 계정으로 서버를 만들 수 있어요.")
         for bad in ["", "a" * 10, "키" * 401, "자세한 내용은 https://example.com 에서 확인해요.",
                     "`git rm` 명령으로 지우면 해결돼요.", "파일만 삭제하면 됩니다 걱정 마세요.",
-                    "키는 AKIAABCDEFGHIJKLMNOP 이에요 위험해요.", "- 위험해요 정말 위험해요",
+                    f"키는 {synthetic_aws_key()} 이에요 위험해요.", "- 위험해요 정말 위험해요",
                     "src/config.js 파일이 위험해요."]:
             self.assertIsNone(explain.validate(bad), bad)
 
