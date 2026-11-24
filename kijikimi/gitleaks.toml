@@ -1,6 +1,23 @@
-# 키지킴이 고정 설정: gitleaks 기본 규칙을 그대로 쓴다.
+# 키지킴이 고정 설정: gitleaks 기본 규칙 + 키지킴이 추가 규칙.
 # 검사 대상 저장소의 .gitleaks.toml이 규칙을 끄지 못하도록 항상 --config로 이 파일을 지정한다.
 title = "kijikimi"
 
 [extend]
 useDefault = true
+
+# 추가 규칙: 환경변수 기본값에 적힌 비밀값 (fallback secret)
+#   os.getenv("SECRET_KEY", "dev-secret")      os.environ.get("JWT_SECRET") or "abc123"
+#   process.env.DB_PASSWORD || "admin123"      ENV.fetch("SECRET_KEY_BASE", "fallback")
+# 키 모양이 정해져 있지 않아 기본 규칙(패턴·엔트로피)으로는 잡히지 않는다.
+# 서버에 환경변수를 넣지 않으면 앱이 이 값으로 그대로 돌아가서, 누구나 토큰을 위조할 수 있다.
+# (참고: Trail of Bits insecure-defaults의 fallback-secrets 기준)
+[[rules]]
+id = "kijikimi-fallback-secret"
+description = "Hardcoded fallback value for a secret-like environment variable"
+regex = '''(?i)(?:(?:getenv|environ\.get|environ\.setdefault|ENV\.fetch)\(\s*["'](?:[A-Za-z0-9_]*(?:secret|passw(?:or)?d|pwd|token|salt|pepper)[A-Za-z0-9_]*|[A-Za-z0-9_]*key)["']\s*(?:,\s*|\)\s*or\s+)|process\.env\.(?:[A-Za-z0-9_]*(?:secret|passw(?:or)?d|pwd|token|salt|pepper)[A-Za-z0-9_]*|[A-Za-z0-9_]*key)\s*(?:\|\||\?\?)\s*)["'`]([^"'`\s]{6,})["'`]'''
+secretGroup = 1
+keywords = ["getenv", "environ", "env.fetch", "process.env"]
+
+# 테스트 코드의 고정값은 의도된 것이라 이 규칙에서만 제외한다 (다른 규칙에는 영향 없음)
+[[rules.allowlists]]
+paths = ['''(^|/)(tests?|__tests__|spec)/''']

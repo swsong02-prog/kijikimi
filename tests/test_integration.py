@@ -72,6 +72,25 @@ class IntegrationTest(unittest.TestCase):
         head = commit_file(self.repo, "new.txt", "clean\n")
         self.assertEqual(self.scan(head)["status"], "clean")
 
+    def test_a14_fallback_secret_rule(self):
+        """키지킴이 추가 규칙: 환경변수 기본값 비밀값 (코치코치 실사례 유형). 기본 규칙으로는 안 잡힌다."""
+        val = __import__("secrets").token_hex(8)
+        head = commit_file(self.repo, "app/config.py",
+                           f'SECRET_KEY = os.getenv("SECRET_KEY", "dev-{val}")\n'
+                           f'PORT = os.getenv("PORT", "8080")\n'
+                           f'MODEL = os.getenv("MODEL_NAME", "qwen2.5:3b")\n')
+        r = self.scan(head)
+        self.assertEqual(r["status"], "found", r)
+        self.assertEqual([(f["rule_label"], f["line"]) for f in r["findings"]], [("코드에 적힌 기본 비밀값", 1)])
+        body = render.render_found("o/r", r["findings"], "설명", "template", "m")
+        self.assertNotIn(val, body + json.dumps(r))
+
+    def test_a14_fallback_rule_skips_tests_and_required_env(self):
+        # 엔트로피가 낮은 값: 무작위 값이면 기본 generic-api-key 규칙이 따로 잡는다 (그건 정상 동작)
+        commit_file(self.repo, "tests/test_app.py", 'S = os.getenv("SECRET_KEY", "test-secret-value")\n')
+        head = commit_file(self.repo, "app/main.py", 'S = os.environ["SECRET_KEY"]\nK = os.getenv("API_KEY", "")\n')
+        self.assertEqual(self.scan(head)["status"], "clean")
+
     def test_a8_path_contains_secret(self):
         key = synthetic_aws_key()
         head = commit_file(self.repo, f"keys/{key}.txt", f"aws={key}\n")
