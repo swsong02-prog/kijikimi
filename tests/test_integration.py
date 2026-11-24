@@ -73,7 +73,7 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(self.scan(head)["status"], "clean")
 
     def test_a14_fallback_secret_rule(self):
-        """키지킴이 추가 규칙: 환경변수 기본값 비밀값 (코치코치 실사례 유형). 기본 규칙으로는 안 잡힌다."""
+        """키지킴이 추가 규칙: 환경변수 기본값 비밀값 (실제 학생 프로젝트 사례 유형). 기본 규칙으로는 안 잡힌다."""
         val = __import__("secrets").token_hex(8)
         head = commit_file(self.repo, "app/config.py",
                            f'SECRET_KEY = os.getenv("SECRET_KEY", "dev-{val}")\n'
@@ -84,6 +84,19 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual([(f["rule_label"], f["line"]) for f in r["findings"]], [("코드에 적힌 기본 비밀값", 1)])
         body = render.render_found("o/r", r["findings"], "설명", "template", "m")
         self.assertNotIn(val, body + json.dumps(r))
+
+    def test_a14_fallback_rule_low_entropy_key_names(self):
+        """엔트로피가 낮아 기본 규칙에 안 걸리는 값 + 다양한 키 이름 (Codex 8차 R1)."""
+        lines = ['A = os.getenv("APIKEY", "development-default")',
+                 'B = os.getenv("API_KEY", "development-default")',
+                 'C = os.environ.get("SECRET_KEY") or "development-default"',
+                 'D = process.env.apiKey || "development-default"',
+                 'E = os.getenv("KEY", "development-default")',
+                 'F = os.getenv("ACCESSKEY", "development-default")']
+        head = commit_file(self.repo, "app/settings.py", "\n".join(lines) + "\n")
+        r = self.scan(head)
+        self.assertEqual(sorted(f["line"] for f in r["findings"]), [1, 2, 3, 4, 5, 6], r)
+        self.assertEqual({f["rule_label"] for f in r["findings"]}, {"코드에 적힌 기본 비밀값"})
 
     def test_a14_fallback_rule_negatives(self):
         """필수 환경변수, 빈 기본값, 'key'로 끝나기만 하는 이름은 잡지 않는다 (Codex 7차 R2)."""

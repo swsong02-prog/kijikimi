@@ -11,11 +11,11 @@ useDefault = true
 # 키 모양이 정해져 있지 않아 기본 규칙(패턴·엔트로피)으로는 잡히지 않는다.
 # 서버에 환경변수를 넣지 않으면 앱이 이 값으로 그대로 돌아가서, 누구나 토큰을 위조할 수 있다.
 # (참고: Trail of Bits insecure-defaults의 fallback-secrets 기준)
-# 'key'는 KEY, API_KEY처럼 독립된 이름 조각일 때만 본다 (MONKEY 같은 이름 제외).
+# 'key'는 KEY, API_KEY처럼 독립된 이름 조각이거나 APIKEY·apiKey 같은 흔한 붙여 쓴 이름일 때만 본다 (MONKEY 같은 이름 제외).
 # 폴더 이름으로 제외하지 않는다: tests/ 안에도 실제 설정이 있을 수 있다.
 [[rules]]
 id = "kijikimi-fallback-secret"
 description = "Hardcoded fallback value for a secret-like environment variable"
-regex = '''(?i)(?:(?:getenv|environ\.get|environ\.setdefault|ENV\.fetch)\(\s*["'](?:[A-Za-z0-9_]*(?:secret|passw(?:or)?d|pwd|token|salt|pepper)[A-Za-z0-9_]*|(?:[A-Za-z0-9_]*_)?key)["']\s*(?:,\s*|\)\s*or\s+)|process\.env\.(?:[A-Za-z0-9_]*(?:secret|passw(?:or)?d|pwd|token|salt|pepper)[A-Za-z0-9_]*|(?:[A-Za-z0-9_]*_)?key)\s*(?:\|\||\?\?)\s*)["'`]([^"'`\s]{6,})["'`]'''
+regex = '''(?i)(?:(?:getenv|environ\.get|environ\.setdefault|ENV\.fetch)\(\s*["'](?:[A-Za-z0-9_]*(?:secret|passw(?:or)?d|pwd|token|salt|pepper)[A-Za-z0-9_]*|(?:[A-Za-z0-9_]*_)?(?:api|access|secret|private|signing|auth|client|master|encryption|service|worker|app)?_?key)["']\s*(?:,\s*|\)\s*or\s+)|process\.env\.(?:[A-Za-z0-9_]*(?:secret|passw(?:or)?d|pwd|token|salt|pepper)[A-Za-z0-9_]*|(?:[A-Za-z0-9_]*_)?(?:api|access|secret|private|signing|auth|client|master|encryption|service|worker|app)?_?key)\s*(?:\|\||\?\?)\s*)["'`]([^"'`\s]{6,})["'`]'''
 secretGroup = 1
 keywords = ["getenv", "environ", "env.fetch", "process.env"]
