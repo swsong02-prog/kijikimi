@@ -47,11 +47,60 @@ def footer(source, model, timing=None):
     return "<sub>" + " · ".join(parts) + "</sub>"
 
 
-def render_clean(timing=None):
+AI_SKIP_REASON = {
+    "llm": "AI 응답이 없거나 형식이 맞지 않았어요",
+    "budget": "시간이 부족했어요",
+    "diff": "변경 내용을 읽지 못했어요",
+    "too_big": "변경 내용이 너무 커요",
+}
+AI_SCOPE = ("AI 검사 범위: PR 최종 변경분에서 새로 추가된 줄 중 비밀값 이름이 붙은 줄만 "
+            "(값은 AI에게도 가려서 보냄, AI 판단이라 틀릴 수 있어요)")
+
+
+def _ai_rows(repo, pr, findings):
+    rows = ["| # | 위치 | AI 판단 |", "|---|---|---|"]
+    pr_ok = REPO_RE.match(repo or "") and re.fullmatch(r"[0-9]{1,9}", str(pr or ""))
+    for i, f in enumerate(findings[:MAX_ROWS], 1):
+        ph, line = f.get("path_hash"), f.get("line")
+        if pr_ok and isinstance(ph, str) and HEX64.match(ph) and isinstance(line, int) and line > 0:
+            loc = f"[줄 {line}](https://github.com/{repo}/pull/{pr}/files#diff-{ph}R{line})"
+        else:
+            loc = "위치 확인 불가"
+        rows.append(f"| {i} | {loc} | {f['kind_text']} |")
+    return "\n".join(rows)
+
+
+def ai_section(repo, pr, ai):
+    """AI 탐지 결과 블록 목록. ai가 None이거나 꺼져 있으면 빈 목록."""
+    if not ai or ai.get("reason") == "off":
+        return []
+    if ai.get("status") != "ok":
+        why = AI_SKIP_REASON.get(ai.get("reason"), AI_SKIP_REASON["llm"])
+        return [f"> **AI 검사는 이번에 생략됐어요** ({why}). 이 결과는 패턴 검사만으로 나온 거예요."]
+    parts = []
+    if ai["findings"]:
+        parts.append(f"### AI가 찾은 검토 필요 항목 {len(ai['findings'])}건\n"
+                     "알려진 키 패턴에는 걸리지 않았지만, 노트북의 로컬 AI가 코드 구조를 보고 비밀값으로 판단한 곳이에요. "
+                     "직접 열어 진짜 값인지 확인해 주세요.\n\n" + _ai_rows(repo, pr, ai["findings"]))
+    if ai.get("truncated"):
+        parts.append("> 의심 줄이 많아서 AI는 그중 일부만 확인했어요.")
+    parts.append(f"<sub>{AI_SCOPE}</sub>")
+    return parts
+
+
+def render_clean(timing=None, repo=None, pr=None, ai=None):
+    has_ai = bool(ai and ai.get("status") == "ok" and ai["findings"])
+    if has_ai:
+        head = [f"### 키지킴이 검사 결과: 검토 필요 {len(ai['findings'])}건",
+                "알려진 키 패턴은 없었지만, AI가 비밀값으로 의심하는 줄이 있어요."]
+    else:
+        head = ["### 키지킴이 검사 결과: 탐지 없음",
+                "이번 PR에서 비밀값으로 보이는 문자열을 찾지 못했어요."]
     return "\n\n".join([
         MARKER,
-        "### 키지킴이 검사 결과: 탐지 없음",
-        "이번 PR에서 비밀값으로 보이는 문자열을 찾지 못했어요.",
+        *head,
+        *ai_section(repo, pr, ai),
+        *([STEPS] if has_ai else []),
         f"<sub>{SCOPE}" + (f" · 검사 시간 {timing:.0f}초" if timing is not None else "") + "</sub>",
     ])
 
@@ -66,7 +115,7 @@ def render_error(reason, timing=None):
     ])
 
 
-def render_found(repo, findings, why, source, model, timing=None):
+def render_found(repo, findings, why, source, model, timing=None, pr=None, ai=None):
     if not REPO_RE.match(repo or ""):
         raise ValueError("invalid repo name")
     rows = ["| # | 위치 | 커밋 | 종류 |", "|---|---|---|---|"]
@@ -80,6 +129,7 @@ def render_found(repo, findings, why, source, model, timing=None):
         "\n".join(rows),
         *([f"> **결과 일부만 표시했어요.** 위치 {len(findings) - MAX_ROWS}건은 댓글 길이 제한 때문에 빠졌어요. "
            "내 컴퓨터에서 `gitleaks git --redact` 로 이 브랜치를 검사하면 전체 위치를 볼 수 있어요."] if truncated else []),
+        *ai_section(repo, pr, ai),
         "### 왜 위험한가요?\n" + why,
         STEPS,
         footer(source, model, timing),

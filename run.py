@@ -9,7 +9,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from kijikimi import comment, explain, render, scan  # noqa: E402
+from kijikimi import ai_detect, comment, explain, render, scan  # noqa: E402
 from kijikimi.budget import Budget  # noqa: E402
 
 
@@ -61,13 +61,23 @@ def main():
     status, findings = result["status"], result["findings"]
     log(f"scan status={status} findings={len(findings)} reason={result['reason']} t={budget.elapsed():.1f}s")
 
+    # ①-2 AI 탐지 (패턴이 놓친 비밀값). gitleaks가 이미 잡은 줄은 건너뛴다.
+    ai = None
+    if status in ("clean", "found") and env("KIJIKIMI_AI_DETECT", "1") == "1":
+        skip = frozenset((f["path_hash"], f["line"]) for f in findings)
+        try:
+            ai = ai_detect.detect(target, base, head, budget, llm_url, model, skip=skip)
+        except Exception:   # AI 쪽 어떤 오류든 댓글은 남긴다 (예외 메시지는 찍지 않음)
+            ai = {"status": "skipped", "findings": [], "reason": "llm", "truncated": False}
+        log(f"ai status={ai['status']} findings={len(ai['findings'])} reason={ai['reason']} t={budget.elapsed():.1f}s")
+
     # ②③ 댓글 본문
     if status == "found":
         why, source = explain.explain(findings, budget, llm_url, model)
         log(f"explain source={source} t={budget.elapsed():.1f}s")
-        body = render.render_found(repo, findings, why, source, model, timing=budget.elapsed())
+        body = render.render_found(repo, findings, why, source, model, timing=budget.elapsed(), pr=pr, ai=ai)
     elif status == "clean":
-        body = render.render_clean(timing=budget.elapsed())
+        body = render.render_clean(timing=budget.elapsed(), repo=repo, pr=pr, ai=ai)
     else:
         body = render.render_error(result["reason"], timing=budget.elapsed())
 
@@ -97,6 +107,8 @@ def main():
     if status == "error":
         return 1
     if status == "found" and env("KIJIKIMI_FAIL_ON_FOUND", "1") == "1":
+        return 1
+    if ai and ai["findings"] and env("KIJIKIMI_FAIL_ON_REVIEW", "0") == "1":
         return 1
     return 0
 
