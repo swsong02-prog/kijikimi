@@ -230,6 +230,11 @@ def git_diff(repo_dir, base, head, timeout):
     except Exception:
         proc.kill()
         raise
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        proc.stdout.close()
     if out is None:
         raise ValueError("too_big")
     if proc.returncode != 0:

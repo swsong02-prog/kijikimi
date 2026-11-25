@@ -45,5 +45,5 @@ jobs:
         shell: bash
         run: |
           python3 -m unittest discover -s tests -t . -v 2>&1 | tee "$RUNNER_TEMP/test.log"
-          # gitleaks가 없어 통합 테스트가 건너뛰어졌으면 실패로 본다
-          if grep -q "skipped" "$RUNNER_TEMP/test.log"; then echo "통합 테스트가 건너뛰어짐"; exit 1; fi
+          # gitleaks가 없어 통합 테스트가 건너뛰어졌으면 실패로 본다 (unittest의 건너뜀 표시만 본다)
+          if grep -qE "\.\.\. skipped |skipped=[0-9]+" "$RUNNER_TEMP/test.log"; then echo "통합 테스트가 건너뛰어짐"; exit 1; fi
