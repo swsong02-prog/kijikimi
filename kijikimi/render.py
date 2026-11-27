@@ -80,7 +80,7 @@ def ai_section(repo, pr, ai):
     parts = []
     if ai["findings"]:
         parts.append(f"### AI가 찾은 검토 필요 항목 {len(ai['findings'])}건\n"
-                     "알려진 키 패턴에는 걸리지 않았지만, 노트북의 로컬 AI가 코드 구조를 보고 비밀값으로 판단한 곳이에요. "
+                     "알려진 키 패턴에는 걸리지 않았지만, 검사 서버의 로컬 AI가 코드 구조를 보고 비밀값으로 판단한 곳이에요. "
                      "직접 열어 진짜 값인지 확인해 주세요.\n\n" + _ai_rows(repo, pr, ai["findings"]))
     if ai.get("truncated"):
         parts.append("> 의심 줄이 많아서 AI는 그중 일부만 확인했어요.")
