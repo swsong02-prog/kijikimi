@@ -1,8 +1,24 @@
 """잡 시간 예산. 모든 외부 작업의 시간 상한을 여기서 계산한다."""
+import os
 import threading
 import time
 
 COMMENT_RESERVE_S = 8.0
+
+
+def env_cap(name, default, low=1.0, high=600.0):
+    """단계별 시간 상한을 환경변수로 조정한다 (GitHub 제공 러너처럼 느린 환경용).
+    값이 없거나 숫자가 아니거나 범위 밖이면 기본값을 쓴다."""
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return float(default)
+    try:
+        v = float(raw)
+    except ValueError:
+        return float(default)
+    if not (low <= v <= high):
+        return float(default)
+    return v
 
 
 class Budget:

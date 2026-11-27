@@ -14,9 +14,9 @@ import re
 import subprocess
 import urllib.request
 
-from .budget import call_with_deadline
+from .budget import call_with_deadline, env_cap
 
-AI_CAP_S = 20
+AI_CAP_S = env_cap("KIJIKIMI_AI_CAP_S", 20)   # 느린 러너에서는 늘린다 (예: 150)
 AI_MIN_S = 6
 MAX_DIFF_BYTES = 2_000_000
 MAX_CANDIDATES = 12

@@ -5,13 +5,14 @@ LLM에는 한국어 라벨과 개수만 보낸다. 경로·줄·커밋·코드·
 """
 import collections
 import json
+import os
 import re
 import urllib.request
 
 from . import rules
-from .budget import call_with_deadline
+from .budget import call_with_deadline, env_cap
 
-LLM_CAP_S = 20
+LLM_CAP_S = env_cap("KIJIKIMI_EXPLAIN_CAP_S", 20)
 LLM_MIN_S = 5
 MAX_CHARS = 400
 
@@ -130,6 +131,8 @@ def explain(findings, budget, url, model, caller=call_ollama, probe=None):
     """(문단, 출처) 반환. 출처는 "ai" 또는 "template"."""
     labels = [f["rule_label"] for f in findings]
     fallback = rules.fixed_why(labels)
+    if os.environ.get("KIJIKIMI_EXPLAIN", "ai") == "template":   # LLM 설명을 끄고 고정 문장만 쓴다
+        return fallback, "template"
     timeout = budget.for_step(LLM_CAP_S)
     if timeout < LLM_MIN_S or not url:
         return fallback, "template"

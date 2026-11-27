@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -543,3 +544,29 @@ class RevisionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EnvCapTests(unittest.TestCase):
+    def test_env_cap_default_and_override(self):
+        from kijikimi.budget import env_cap
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("KJ_TEST_CAP", None)
+            self.assertEqual(env_cap("KJ_TEST_CAP", 20), 20.0)
+        with mock.patch.dict(os.environ, {"KJ_TEST_CAP": "150"}):
+            self.assertEqual(env_cap("KJ_TEST_CAP", 20), 150.0)
+        for bad in ("abc", "0", "-5", "100000", " "):
+            with mock.patch.dict(os.environ, {"KJ_TEST_CAP": bad}):
+                self.assertEqual(env_cap("KJ_TEST_CAP", 20), 20.0)
+
+    def test_explain_template_mode_skips_llm(self):
+        from kijikimi import explain
+        from kijikimi.budget import Budget
+        called = []
+        def caller(*a):
+            called.append(a)
+            return "x"
+        findings = [{"rule_label": "코드에 적힌 기본 비밀값"}]
+        with mock.patch.dict(os.environ, {"KIJIKIMI_EXPLAIN": "template"}):
+            text, source = explain.explain(findings, Budget(0, total=1e12, clock=lambda: 0), "http://x", "m", caller=caller)
+        self.assertEqual(source, "template")
+        self.assertEqual(called, [])
