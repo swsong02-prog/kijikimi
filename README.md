@@ -92,6 +92,32 @@ Claude Code로 만들고, **다른 회사의 AI(OpenAI Codex)가 독립적으로
 v0.6 AI 탐지는 설계 검토 1회와 코드 검수 4회(4차 승인)를 거쳤습니다. 주요 지적: 가린 코드에 값이 남는 경로,
 이상한 AI 응답으로 실행이 멈추는 문제, `++`로 시작하는 줄 때문에 diff 줄 번호가 어긋나는 문제.
 
+## 로컬 검사 + 스킬 (커밋 전 1차)
+
+PR 검사(2차, 강제) 전에 같은 규칙으로 먼저 걸러 주는 권고 단계입니다.
+
+```
+python kj_local.py .          # staged 변경 + push 안 한 커밋
+python kj_local.py . --ai     # 로컬 Ollama로 staged 변경 추가 검사
+```
+
+- 같은 `gitleaks.toml`, 같은 우회 방지 플래그(`--gitleaks-ignore-path`, `--ignore-gitleaks-allow`, `.git` 폴더 대상)를 씁니다.
+- 검사 범위는 PR 검사와 다릅니다(staged + push 안 한 커밋). 로컬 통과가 PR 통과를 보장하지 않습니다.
+- 출력에 비밀값과 파일 경로 원문을 넣지 않습니다(경로는 해시). 사람이 볼 때만 `--show-paths`.
+- 종료 코드: 0 깨끗 · 2 탐지 · 1 검사 미완료 · 4 AI 미완료(후보 상한 초과 포함) · 5 이력 미검사(원격 브랜치 없음) · 3 AI 검토 필요. 겹치면 2 > 1 > 4 > 5 > 3 > 0.
+- AI 코딩 도구용 스킬: `skills/kijikimi/SKILL.md` (0·3만 커밋 가능으로 취급).
+
+### 로컬 검사 설치
+
+1. gitleaks 8.30.1 설치 (`winget install Gitleaks.Gitleaks` 등) 후 `gitleaks version` 확인
+2. 이 저장소를 내려받고 그 폴더를 `KIJIKIMI_HOME` 환경변수로 지정
+   - Windows: `setx KIJIKIMI_HOME "C:\Users\me\kijikimi"` (새 터미널부터 적용)
+   - macOS·Linux: `~/.bashrc` 등에 `export KIJIKIMI_HOME=/path/to/kijikimi`
+3. Claude Code: `skills/kijikimi` 폴더를 `~/.claude/skills/kijikimi`로 복사
+4. 확인: 검사할 저장소에서 `python "$KIJIKIMI_HOME/kj_local.py" .`
+- `GIT_INDEX_FILE`·`GIT_DIR` 같은 Git 환경변수가 설정된 상태에서는 검사하지 않습니다(종료 코드 1).
+- 한계: linked worktree는 지원하지 않음(종료 코드 1). 스킬은 AI가 지침을 따를 때만 작동하므로 강제는 PR 검사가 맡습니다.
+
 ## 동작 순서
 
 ```
